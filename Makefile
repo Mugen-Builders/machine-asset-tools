@@ -154,6 +154,7 @@ $(tiny_sha3_LIB): third_party_DIR $(third_party_download_DIR)/machine-emulator_$
 # 	wget https://github.com/mjosaarinen/tiny_sha3/archive/refs/heads/master.zip -O $(third_party_download_DIR)/tiny_sha3.zip
 
 guesttools_tar_FILES:= include/libcmt/abi.h include/libcmt/buf.h include/libcmt/rollup.h include/libcmt/io.h include/libcmt/merkle.h include/libcmt/keccak.h
+guesttools_tar_FILES:= include/libcmt/abi.h include/libcmt/buf.h include/libcmt/rollup.h include/libcmt/io.h include/libcmt/merkle.h include/libcmt/keccak.h
 guesttools_SRCPATH 	:= machine-guest-tools-$(MACHINE_GUEST_TOOLS_VERSION)/sys-utils/libcmt
 guesttools_FILES  	:= $(patsubst %,$(guesttools_SRCPATH)/%,$(guesttools_tar_FILES))
 
@@ -272,6 +273,7 @@ unittests_BINS := \
 	$(test_OBJDIR)/ledger \
 	$(test_OBJDIR)/file-ledger \
 	$(test_OBJDIR)/buffer-ledger \
+	$(test_OBJDIR)/single-ledger \
 	$(test_OBJDIR)/parser
 
 $(test_OBJDIR)/%: tests/%.c $(libcma_LIB)

@@ -1,6 +1,5 @@
 #include <cerrno>
 #include <cstddef>
-#include <cstdio>
 #include <exception>
 #include <string> // for string class
 
@@ -9,7 +8,6 @@ extern "C" {
 #include "libcma/types.h"
 }
 
-#include "interprocess.hpp"
 #include "ledger_impl.h"
 #include "utils.h"
 
@@ -56,6 +54,8 @@ auto cma_ledger_result_success() -> int {
 
 static_assert(sizeof(cma_ledger_t) >= sizeof(cma_ledger_base));
 static_assert(alignof(cma_ledger_t) == alignof(cma_ledger_base));
+static_assert(sizeof(cma_ledger_t) >= sizeof(cma_ledger_single));
+static_assert(alignof(cma_ledger_t) >= alignof(cma_ledger_single));
 
 auto cma_ledger_init(cma_ledger_t *ledger) -> int try {
     new (ledger) cma_ledger_basic();
@@ -64,36 +64,16 @@ auto cma_ledger_init(cma_ledger_t *ledger) -> int try {
     return cma_ledger_result_failure();
 }
 
-auto cma_ledger_init_file(cma_ledger_t *ledger, const char *memory_file_name, cma_ledger_memory_mode_t mode,
-    size_t offset, size_t mem_length, size_t n_accounts, size_t n_assets, size_t n_balances) -> int try {
+auto cma_ledger_init_file(cma_ledger_t *ledger, const char *memory_file_name, size_t offset, size_t mem_length,
+    size_t n_accounts, size_t n_assets, size_t n_balances) -> int try {
 
     size_t required_size = cma_ledger_memory::estimate_required_size(n_accounts, n_assets, n_balances);
     if (required_size > mem_length) {
         throw CmaException("Mem length too small", -ENOBUFS);
     }
-    size_t filesize = 0;
-    FILE *fp = fopen(memory_file_name, "rb");
-    if (fp != NULL) {
-        if (fseek(fp, 0L, SEEK_END) == 0) {
-            filesize = ftell(fp);
-        }
-        fclose(fp);
-    }
-    if (required_size > filesize - offset) {
-        throw CmaException("File size too small", -ENOBUFS);
-    }
-    switch (mode) {
-        case CMA_LEDGER_OPEN_ONLY:
-            new (ledger) cma_ledger_memory(interprocess::open_only, memory_file_name, offset, mem_length, n_accounts,
-                n_assets, n_balances);
-            break;
-        case CMA_LEDGER_CREATE_ONLY:
-            new (ledger) cma_ledger_memory(interprocess::create_only, memory_file_name, offset, mem_length, n_accounts,
-                n_assets, n_balances);
-            break;
-        default:
-            throw CmaException("Invalid file mode type", -EINVAL);
-    }
+    // create-or-open: the backing file is created when missing and validated (size/version/canary) on load
+    // by the underlying memory mapping.
+    new (ledger) cma_ledger_memory(memory_file_name, offset, mem_length, n_accounts, n_assets, n_balances);
     return cma_ledger_result_success();
 } catch (...) {
     return cma_ledger_result_failure();
@@ -110,6 +90,33 @@ auto cma_ledger_init_buffer(cma_ledger_t *ledger, void *buffer, size_t mem_lengt
         throw CmaException("Mem length too small", -ENOBUFS);
     }
     new (ledger) cma_ledger_memory(buffer, mem_length, n_accounts, n_assets, n_balances);
+    return cma_ledger_result_success();
+} catch (...) {
+    return cma_ledger_result_failure();
+}
+
+auto cma_ledger_init_single_file(cma_ledger_t *ledger, const char *memory_file_name, size_t offset, size_t mem_length,
+    size_t n_accounts, cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address) -> int try {
+
+    size_t required_size = cma_ledger_single::estimate_required_size(n_accounts);
+    if (required_size > mem_length) {
+        throw CmaException("Mem length too small", -ENOBUFS);
+    }
+    // create-or-open: the backing file is created when missing and validated on load by the mapping.
+    new (ledger) cma_ledger_single(memory_file_name, offset, mem_length, n_accounts, asset_type, token_address);
+    return cma_ledger_result_success();
+} catch (...) {
+    return cma_ledger_result_failure();
+}
+
+auto cma_ledger_init_single_buffer(cma_ledger_t *ledger, void *buffer, size_t mem_length, size_t n_accounts,
+    cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address) -> int try {
+
+    size_t required_size = cma_ledger_single::estimate_required_size(n_accounts);
+    if (required_size > mem_length) {
+        throw CmaException("Mem length too small", -ENOBUFS);
+    }
+    new (ledger) cma_ledger_single(buffer, mem_length, n_accounts, asset_type, token_address);
     return cma_ledger_result_success();
 } catch (...) {
     return cma_ledger_result_failure();

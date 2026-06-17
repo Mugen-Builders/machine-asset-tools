@@ -57,9 +57,22 @@ using cma_ledger_asset_key_bytes_t = std::array<uint8_t, CMA_LEDGER_ASSET_MAP_KE
 
 using cma_map_key_t = std::pair<cma_ledger_account_id_t, cma_ledger_asset_id_t>;
 
+using cma_ledger_single_balance_t = struct alignas(32) cma_ledger_single_balance {
+    uint64_t balance;          // account balance in the single asset
+    cma_abi_address_t address; // owner wallet address (20 bytes)
+    uint8_t padding[4];        // pad to a 32-byte power-of-two record
+};
+static_assert(sizeof(cma_ledger_single_balance_t) == 32);
+static_assert(alignof(cma_ledger_single_balance_t) == 32);
+
 class cma_ledger_base {
 private:
     uint64_t magic = CMA_LEDGER_MAGIC;
+
+protected:
+    /// @brief Persist the backing store after a mutation. Default no-op (transient backends);
+    /// memory-mapped backends override this to flush their drive.
+    virtual void flush();
 
 public:
     ~cma_ledger_base();
@@ -88,12 +101,14 @@ public:
     virtual void set_account_asset_balance(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t account_id,
         const cma_amount_t &balance) = 0;
 
+    // Concrete shared op logic (uses the virtual asset/account/balance primitives + flush()).
+    // The single-asset backend overrides these for its 64-bit semantics.
     virtual void deposit(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t to_account_id,
-        const cma_amount_t &deposit) = 0;
+        const cma_amount_t &deposit);
     virtual void withdraw(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
-        const cma_amount_t &withdrawal) = 0;
+        const cma_amount_t &withdrawal);
     virtual void transfer(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
-        cma_ledger_account_id_t to_account_id, const cma_amount_t &amount) = 0;
+        cma_ledger_account_id_t to_account_id, const cma_amount_t &amount);
 };
 
 class cma_ledger_basic : public cma_ledger_base {
@@ -136,18 +151,19 @@ public:
     void set_account_asset_balance(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t account_id,
         const cma_amount_t &balance) override;
 
-    void deposit(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t to_account_id,
-        const cma_amount_t &deposit) override;
-    void withdraw(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
-        const cma_amount_t &withdrawal) override;
-    void transfer(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
-        cma_ledger_account_id_t to_account_id, const cma_amount_t &amount) override;
+    // deposit/withdraw/transfer are inherited from cma_ledger_base (transient: flush() is a no-op).
 };
 
-// TODO: remove extra maps
-// TODO: add balance list and non withdrawable balance list
-// TODO: remove account+asset pair map and use pointer to lists
-// TODO: change asset id and account id to single representation
+// Map design (see NOTES.md "Spec #3"). Each entity keeps a *bidirectional* index:
+//   forward  id -> struct   (lassid_to_asset / laccid_to_account): the hot path, looked up by the
+//                            compact uint64 id on every deposit/withdraw/transfer/get/set-balance.
+//   reverse  keybytes -> id (asset_to_lassid / account_to_laccid): used by the C API retrieve_* to
+//                            locate by address/token; stores only the 8-byte id, not the struct.
+// These cannot be collapsed to one map without either O(n) by-id lookups or making the 32-byte key
+// the canonical id — the latter breaks the uint64 C ABI ids and bloats the (asset,account) balance
+// key, so it is deferred to a dedicated "single id representation" spec.
+// TODO (future spec): single id representation + drop the (asset,account) pair map in favor of
+// per-account withdrawable/virtual balance lists.
 
 class cma_ledger_memory : public cma_ledger_base {
 private:
@@ -193,10 +209,10 @@ private:
     size_t max_balances;
     size_t mem_offset;
 
-    interprocess::file_mapping m_file;     ///< Mapped file containing the whole ledger state.
-    interprocess::mapped_region m_region;  ///< Region of the mapped file containing the ledger state.
-    cma_ledger_account_balance_t* balances;
-    interprocess::managed_memory m_memory; ///< Mapped memory containing the whole ledger state.
+    /// File- or buffer-backed mapping owning the region (buffer mode for the buffer constructor).
+    interprocess::MappedState m_state;
+    cma_ledger_account_balance_t *balances; ///< Static-prefix balance array (in file region or caller buffer).
+    interprocess::managed_memory &m_memory; ///< Managed segment holding the ledger maps.
     interprocess::void_allocator &m_allocator;
 
     // balance_list_t &balances;
@@ -213,11 +229,12 @@ private:
     cma_ledger_asset_id_t &base_asset_id;
     bool &base_asset_id_defined;
 
+    /// @brief Flush the file-backed mapping to its backing store (no-op for the buffer backend).
+    void flush() override;
+
 public:
-    cma_ledger_memory(interprocess::open_only_t mode, const char *memory_file_name, size_t offset, size_t mem_length,
-        size_t n_accounts, size_t n_assets, size_t n_balances);
-    cma_ledger_memory(interprocess::create_only_t mode, const char *memory_file_name, size_t offset, size_t mem_length,
-        size_t n_accounts, size_t n_assets, size_t n_balances);
+    cma_ledger_memory(const char *memory_file_name, size_t offset, size_t mem_length, size_t n_accounts,
+        size_t n_assets, size_t n_balances);
     cma_ledger_memory(void *mem_ptr, size_t mem_length, size_t n_accounts, size_t n_assets, size_t n_balances);
 
     static auto estimate_required_size(size_t n_accounts, size_t n_assets, size_t n_balances) -> size_t;
@@ -244,6 +261,92 @@ public:
     void set_account_asset_balance(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t account_id,
         const cma_amount_t &balance) override;
 
+    // deposit/withdraw/transfer are inherited from cma_ledger_base; flush() (overridden above)
+    // persists the drive after each mutation.
+
+    auto get_balances() -> cma_ledger_account_balance_t *;
+    auto get_balances_size() -> size_t;
+    auto get_mem_offset() -> size_t;
+};
+
+// Single-asset ledger backend: one immutable asset (Ether or one ERC20), 64-bit balances.
+// Withdrawable balances (wallet-address accounts) live as 32-byte records in the drive static
+// prefix; virtual balances (internal/account-id accounts) live in a heap vector — the same
+// two-tier scheme as cma_ledger_memory, but specialized to a single asset (no asset maps, and the
+// per-account balance location is folded into the account record).
+class cma_ledger_single : public cma_ledger_base {
+private:
+    using single_account_key_bytes_t = std::array<uint8_t, CMA_ABI_ID_LENGTH>;
+
+    enum class balance_kind : uint8_t {
+        NONE = 0,     ///< Account has no (non-zero) balance and occupies no slot.
+        WITHDRAWABLE, ///< Balance stored in the drive records array (index into it).
+        VIRTUAL,      ///< Balance stored in the heap virtual_balances vector (index into it).
+    };
+
+    using cma_single_account_t = struct cma_single_account {
+        cma_ledger_account_t account; ///< Account identity (type + address/account_id).
+        balance_kind kind;            ///< Where this account's single balance lives.
+        size_t index;                 ///< Index into the drive records or virtual_balances.
+    };
+
+    using id_to_account_t = interprocess::unordered_node_map<cma_ledger_account_id_t, cma_single_account_t>;
+    using account_to_id_t = interprocess::unordered_node_map<single_account_key_bytes_t, cma_ledger_account_id_t>;
+    using virtual_balance_list_t = interprocess::vector<uint64_t>;
+    using id_list_t = interprocess::vector<cma_ledger_account_id_t>;
+
+    size_t max_accounts; ///< Capacity of the withdrawable drive records array.
+    size_t mem_offset;   ///< Byte offset of the region within the backing file.
+
+    interprocess::MappedState m_state;      ///< File- or buffer-backed mapping owning the region.
+    cma_ledger_single_balance_t *records;   ///< Drive records array (static prefix of the region).
+    interprocess::managed_memory &m_memory; ///< Managed segment holding the heap structures.
+    interprocess::void_allocator &m_allocator;
+
+    id_to_account_t &id_to_account;             ///< account_id -> account record.
+    account_to_id_t &account_to_id;             ///< 32-byte identity key -> account_id.
+    virtual_balance_list_t &virtual_balances;   ///< Heap balances for virtual (non-withdrawable) accounts.
+    id_list_t &last_balances;                   ///< Drive index -> owning account_id (for swap-compaction).
+    id_list_t &last_virtual_balances;           ///< Virtual index -> owning account_id (for swap-compaction).
+    cma_ledger_account_id_t &next_account_id;   ///< Next sequential account id.
+    uint64_t &total_supply;                     ///< Total supply of the single asset (64-bit).
+    cma_ledger_asset_type_t &stored_asset_type; ///< Immutable asset type (BASE or TOKEN_ADDRESS).
+    cma_token_address_t &stored_token_address;  ///< Immutable token address (for ERC20).
+    bool &asset_defined;                        ///< Whether the asset descriptor has been initialized.
+
+    void flush() override;
+    void define_or_validate_asset(cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address);
+
+public:
+    cma_ledger_single(const char *memory_file_name, size_t offset, size_t mem_length, size_t n_accounts,
+        cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address);
+    cma_ledger_single(void *mem_ptr, size_t mem_length, size_t n_accounts, cma_ledger_asset_type_t asset_type,
+        const cma_token_address_t *token_address);
+
+    static auto estimate_required_size(size_t n_accounts) -> size_t;
+
+    void clear() override;
+    auto get_asset_count() -> size_t override;
+    void retrieve_asset(cma_ledger_asset_id_t *asset_id, cma_token_address_t *token_address, cma_token_id_t *token_id,
+        cma_amount_t *out_total_supply, cma_ledger_asset_type_t &asset_type,
+        cma_ledger_retrieve_operation_t operation) override;
+    auto find_asset(cma_ledger_asset_id_t asset_id, cma_ledger_asset_type_t *asset_type,
+        cma_token_address_t *token_address, cma_token_id_t *token_id, cma_amount_t *supply) -> bool override;
+
+    auto get_account_count() -> size_t override;
+    auto find_account(cma_ledger_account_id_t account_id, cma_ledger_account_t *account, size_t *n_balances)
+        -> bool override;
+    void retrieve_account(cma_ledger_account_id_t *account_id, cma_ledger_account_t *account, const void *addr_accid,
+        size_t *n_balances, cma_ledger_account_type_t &account_type,
+        cma_ledger_retrieve_operation_t operation) override;
+    auto remove_account(cma_ledger_account_id_t account_id) -> void;
+
+    void set_asset_supply(cma_ledger_asset_id_t asset_id, cma_amount_t &supply) override;
+    void get_account_asset_balance(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t account_id,
+        cma_amount_t *balance, cma_ledger_account_balance_info_t *account_balance_info) override;
+    void set_account_asset_balance(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t account_id,
+        const cma_amount_t &balance) override;
+
     void deposit(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t to_account_id,
         const cma_amount_t &deposit) override;
     void withdraw(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
@@ -251,7 +354,7 @@ public:
     void transfer(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
         cma_ledger_account_id_t to_account_id, const cma_amount_t &amount) override;
 
-    auto get_balances() -> cma_ledger_account_balance_t *;
+    auto get_balances() -> cma_ledger_single_balance_t *;
     auto get_balances_size() -> size_t;
     auto get_mem_offset() -> size_t;
 };

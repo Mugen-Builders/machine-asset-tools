@@ -2,7 +2,7 @@
 # builder
 ARG IMAGE_NAME=riscv64/alpine
 ARG IMAGE_TAG=3.22.3
-ARG MACHINE_GUEST_TOOLS_VERSION=0.17.1-r1
+ARG MACHINE_GUEST_TOOLS_VERSION=0.17.2
 ARG MACHINE_ASSET_TOOLS_VERSION=0.1.0-alpha.7
 ARG MACHINE_ASSET_TOOLS_TAR=https://github.com/Mugen-Builders/machine-asset-tools/releases/download/v${MACHINE_ASSET_TOOLS_VERSION}/machine-asset-tools_musl_riscv64_v${MACHINE_ASSET_TOOLS_VERSION}.tar.gz
 ARG MACHINE_ASSET_TOOLS_DEV_TAR=https://github.com/Mugen-Builders/machine-asset-tools/releases/download/v${MACHINE_ASSET_TOOLS_VERSION}/machine-asset-tools_musl_riscv64_dev_v${MACHINE_ASSET_TOOLS_VERSION}.tar.gz
@@ -14,10 +14,9 @@ FROM --platform=linux/riscv64 ${IMAGE_NAME}:${IMAGE_TAG} AS base
 
 # Install guest tools
 ARG MACHINE_GUEST_TOOLS_VERSION
-ADD --chmod=644 https://edubart.github.io/linux-packages/apk/keys/cartesi-apk-key.rsa.pub /etc/apk/keys/cartesi-apk-key.rsa.pub
-RUN echo "https://edubart.github.io/linux-packages/apk/stable" >> /etc/apk/repositories
-RUN apk update && \
-    apk add cartesi-machine-guest-tools=${MACHINE_GUEST_TOOLS_VERSION}
+ADD --chmod=644 https://cartesi.github.io/linux-packages/apk/keys/cartesi-apk-key.rsa.pub /etc/apk/keys/cartesi-apk-key.rsa.pub
+RUN echo "https://cartesi.github.io/linux-packages/apk/stable" >> /etc/apk/repositories
+RUN apk update && apk add cartesi-machine-guest-tools=${MACHINE_GUEST_TOOLS_VERSION}
 
 ARG MACHINE_ASSET_TOOLS_TAR
 ADD ${MACHINE_ASSET_TOOLS_TAR} /
