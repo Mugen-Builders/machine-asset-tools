@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1443,11 +1444,36 @@ void test_init_corrupted_footer(void) {
     printf("%s passed\n", __FUNCTION__);
 }
 
+// Oversized account/balance counts must be rejected (size_t multiplication overflow), not wrap to a
+// small, undersized mapping that would be indexed out of bounds.
+void test_init_size_overflow_rejected(void) {
+    char temp_filepath[TMPFILE_PATH_SIZE] = "/tmp/tmpXXXXXX";
+    assert(create_temp_file(temp_filepath, FILE_SIZE) == 0);
+
+    const size_t huge = SIZE_MAX / 2; // n_balances * sizeof(record) overflows size_t
+
+    cma_ledger_t ledger;
+    // Generic file backend: estimate/static-prefix sizing must throw -> negative result.
+    assert(cma_ledger_init_file(&ledger, temp_filepath, 0, FILE_SIZE, 1, 1, huge) != CMA_LEDGER_SUCCESS);
+
+    // Generic buffer backend: rejected before the (untouched) buffer is used.
+    unsigned char dummy[64];
+    assert(cma_ledger_init_buffer(&ledger, dummy, sizeof(dummy), 1, 1, huge) != CMA_LEDGER_SUCCESS);
+
+    // Single-asset backend: huge n_accounts likewise rejected.
+    assert(cma_ledger_init_single_file(&ledger, temp_filepath, 0, FILE_SIZE, huge, CMA_LEDGER_ASSET_TYPE_BASE, NULL) !=
+        CMA_LEDGER_SUCCESS);
+
+    assert(unlink(temp_filepath) == 0);
+    printf("%s passed\n", __FUNCTION__);
+}
+
 int main(void) {
     test_init_and_fini();
     test_init_and_reset();
     test_init_and_load();
     test_init_corrupted_footer();
+    test_init_size_overflow_rejected();
     test_asset_id();
     test_asset_base();
     test_asset_with_token_address();

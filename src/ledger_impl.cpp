@@ -37,6 +37,17 @@ auto start_with_zeros(const uint8_t *data, size_t len) -> bool {
     return std::memcmp(data, zero, len) == 0;
 }
 
+// Compute count * elem_size for a drive static-prefix size, throwing on size_t overflow so an
+// oversized account/balance count can never wrap to a small (undersized) mapping that would then be
+// indexed out of bounds.
+static auto checked_prefix_bytes(size_t count, size_t elem_size) -> size_t {
+    size_t bytes = 0;
+    if (!checked_mul(count, elem_size, bytes)) {
+        throw CmaException("drive static-prefix size overflow", -EOVERFLOW);
+    }
+    return bytes;
+}
+
 } // namespace
 
 /*
@@ -642,26 +653,32 @@ auto cma_ledger_memory::estimate_required_size(size_t n_accounts, size_t n_asset
     // n_balances*sizeof(cma_ledger_account_balance_t)); printf("  cma_map_key_t: %zu (%zu * 2)\n",
     // sizeof(cma_map_key_t), n_balances*sizeof(cma_map_key_t));
 
-    return (sizeof(interprocess::void_allocator) +
-               (sizeof(lassid_to_asset_t) +
-                   n_assets * (sizeof(cma_ledger_asset_id_t) + sizeof(cma_ledger_asset_struct_t))) +
-               (sizeof(asset_to_lassid_t) +
-                   n_assets * (sizeof(cma_ledger_asset_key_bytes_t) + sizeof(cma_ledger_asset_id_t))) +
-               (sizeof(laccid_to_account_t) +
-                   n_accounts * (sizeof(cma_ledger_account_id_t) + sizeof(cma_ledger_account_struct_t))) +
-               (sizeof(account_to_laccid_t) +
-                   n_accounts * (sizeof(cma_ledger_account_key_bytes_t) + sizeof(cma_ledger_account_id_t))) +
-               (sizeof(account_asset_map_t) +
-                   n_balances *
-                       (sizeof(cma_map_key_t) + sizeof(cma_balance_t) +
-                           sizeof(cma_ledger_account_balance_t) +        // sizeof(cma_ledger_account_virtual_balance_t)
-                           sizeof(cma_map_key_t) + sizeof(cma_map_key_t) // last keys lists
-                           )) +
-               3 * sizeof(cma_ledger_asset_id_t) + sizeof(bool)) *
-        5 / 4 // security factor
-        // Note: the file backend's integrity footer (interprocess::MappedState::FOOTER_RESERVE bytes)
-        // fits comfortably within the CMA_LEDGER_MIN_MEM_LENGTH slack below; the buffer backend has no footer.
-        + CMA_LEDGER_MIN_MEM_LENGTH;
+    // Per-element heap costs (compile-time constants); same groupings as before. The running total
+    // is accumulated with overflow-checked size_t arithmetic so an oversized count throws instead of
+    // wrapping to a small (and dangerously undersized) value. The numeric result is unchanged:
+    //   (base + n_assets*per_asset + n_accounts*per_account + n_balances*per_balance) * 5 / 4 + MIN.
+    constexpr size_t per_asset = sizeof(cma_ledger_asset_id_t) + sizeof(cma_ledger_asset_struct_t) +
+        sizeof(cma_ledger_asset_key_bytes_t) + sizeof(cma_ledger_asset_id_t);
+    constexpr size_t per_account = sizeof(cma_ledger_account_id_t) + sizeof(cma_ledger_account_struct_t) +
+        sizeof(cma_ledger_account_key_bytes_t) + sizeof(cma_ledger_account_id_t);
+    constexpr size_t per_balance = sizeof(cma_map_key_t) + sizeof(cma_balance_t) +
+        sizeof(cma_ledger_account_balance_t) + // sizeof(cma_ledger_account_virtual_balance_t)
+        sizeof(cma_map_key_t) + sizeof(cma_map_key_t); // last keys lists
+    constexpr size_t base_bytes = sizeof(interprocess::void_allocator) + sizeof(lassid_to_asset_t) +
+        sizeof(asset_to_lassid_t) + sizeof(laccid_to_account_t) + sizeof(account_to_laccid_t) +
+        sizeof(account_asset_map_t) + 3 * sizeof(cma_ledger_asset_id_t) + sizeof(bool);
+
+    size_t total = base_bytes;
+    size_t term = 0;
+    // The footer (MappedState::FOOTER_RESERVE) fits within the CMA_LEDGER_MIN_MEM_LENGTH slack added below.
+    const bool ok = checked_mul(n_assets, per_asset, term) && checked_add(total, term, total) &&
+        checked_mul(n_accounts, per_account, term) && checked_add(total, term, total) &&
+        checked_mul(n_balances, per_balance, term) && checked_add(total, term, total) &&
+        checked_mul(total, 5, total); // security factor (numerator; integer /4 applied below)
+    if (!ok || !checked_add(total / 4, CMA_LEDGER_MIN_MEM_LENGTH, total)) {
+        throw CmaException("estimate_required_size size overflow", -EOVERFLOW);
+    }
+    return total;
 }
 
 cma_ledger_memory::cma_ledger_memory(const char *memory_file_name, size_t offset, size_t mem_length, size_t n_accounts,
@@ -670,7 +687,8 @@ cma_ledger_memory::cma_ledger_memory(const char *memory_file_name, size_t offset
     max_assets(n_assets),
     max_balances(n_balances),
     mem_offset(offset),
-    m_state(memory_file_name, offset, mem_length, n_balances * sizeof(cma_ledger_account_balance_t)),
+    m_state(memory_file_name, offset, mem_length,
+        checked_prefix_bytes(n_balances, sizeof(cma_ledger_account_balance_t))),
     balances{reinterpret_cast<cma_ledger_account_balance_t *>(m_state.static_memory())},
     m_memory(m_state.managed()),
     m_allocator(*m_memory.find_or_construct<interprocess::void_allocator>(interprocess::unique_instance)(
@@ -709,7 +727,7 @@ cma_ledger_memory::cma_ledger_memory(void *mem_ptr, size_t mem_length, size_t n_
     max_assets(n_assets),
     max_balances(n_balances),
     mem_offset(0),
-    m_state(mem_ptr, mem_length, n_balances * sizeof(cma_ledger_account_balance_t)),
+    m_state(mem_ptr, mem_length, checked_prefix_bytes(n_balances, sizeof(cma_ledger_account_balance_t))),
     balances{reinterpret_cast<cma_ledger_account_balance_t *>(m_state.static_memory())},
     m_memory(m_state.managed()),
     m_allocator(*m_memory.find_or_construct<interprocess::void_allocator>(interprocess::unique_instance)(
@@ -1373,6 +1391,10 @@ void cma_ledger_memory::set_account_asset_balance(cma_ledger_asset_id_t asset_id
             case CMA_LEDGER_BALANCE_TYPE_WITHDRAWABLE: {
                 auto new_index = last_balances.size();
                 cma_ledger_account_balance_t *new_withdrawable_balance = &balances[new_index];
+                // Zero the whole record first so padding and unset token fields are deterministic
+                // even over a non-zeroed caller buffer (cma_ledger_init_buffer); the single backend
+                // does the same. Fields not set below (e.g. token_* for BASE) stay zero.
+                *new_withdrawable_balance = cma_ledger_account_balance_t{};
                 // uint32_t type;
                 new_withdrawable_balance->type = static_cast<uint32_t>(asset_find_result->second.type);
                 // cma_abi_address_t owner;
@@ -1585,19 +1607,28 @@ auto cma_ledger_memory::get_mem_offset() -> size_t {
  */
 
 size_t cma_ledger_single::estimate_required_size(size_t n_accounts) {
-    return (n_accounts * sizeof(cma_ledger_single_balance_t) // withdrawable drive records (static prefix)
-               + sizeof(interprocess::void_allocator) +
-               (sizeof(id_to_account_t) +
-                   n_accounts * (sizeof(cma_ledger_account_id_t) + sizeof(cma_single_account_t))) +
-               (sizeof(account_to_id_t) +
-                   n_accounts * (sizeof(single_account_key_bytes_t) + sizeof(cma_ledger_account_id_t))) +
-               (sizeof(virtual_balance_list_t) + n_accounts * sizeof(uint64_t)) +
-               2 * (sizeof(id_list_t) + n_accounts * sizeof(cma_ledger_account_id_t)) +
-               sizeof(cma_ledger_account_id_t) + sizeof(uint64_t) + sizeof(cma_ledger_asset_type_t) +
-               sizeof(cma_token_address_t) + sizeof(bool)) *
-        5 / 4 // security factor
-        // The footer (MappedState::FOOTER_RESERVE) fits within the CMA_LEDGER_MIN_MEM_LENGTH slack below.
-        + CMA_LEDGER_MIN_MEM_LENGTH;
+    // Per-account costs (static-prefix record + heap structures), accumulated with overflow-checked
+    // size_t arithmetic. Same numeric result as before:
+    //   (base + n_accounts*per_account) * 5 / 4 + MIN.
+    constexpr size_t per_account = sizeof(cma_ledger_single_balance_t) + // withdrawable drive record (static prefix)
+        (sizeof(cma_ledger_account_id_t) + sizeof(cma_single_account_t)) +              // id_to_account
+        (sizeof(single_account_key_bytes_t) + sizeof(cma_ledger_account_id_t)) +        // account_to_id
+        sizeof(uint64_t) +                                                              // virtual_balances
+        2 * sizeof(cma_ledger_account_id_t);                                            // two id lists
+    constexpr size_t base_bytes = sizeof(interprocess::void_allocator) + sizeof(id_to_account_t) +
+        sizeof(account_to_id_t) + sizeof(virtual_balance_list_t) + 2 * sizeof(id_list_t) +
+        sizeof(cma_ledger_account_id_t) + sizeof(uint64_t) + sizeof(cma_ledger_asset_type_t) +
+        sizeof(cma_token_address_t) + sizeof(bool);
+
+    size_t total = base_bytes;
+    size_t term = 0;
+    // The footer (MappedState::FOOTER_RESERVE) fits within the CMA_LEDGER_MIN_MEM_LENGTH slack added below.
+    const bool ok = checked_mul(n_accounts, per_account, term) && checked_add(total, term, total) &&
+        checked_mul(total, 5, total); // security factor (numerator; integer /4 applied below)
+    if (!ok || !checked_add(total / 4, CMA_LEDGER_MIN_MEM_LENGTH, total)) {
+        throw CmaException("estimate_required_size size overflow", -EOVERFLOW);
+    }
+    return total;
 }
 
 void cma_ledger_single::define_or_validate_asset(cma_ledger_asset_type_t asset_type,
@@ -1634,7 +1665,8 @@ cma_ledger_single::cma_ledger_single(const char *memory_file_name, size_t offset
     cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address) :
     max_accounts(n_accounts),
     mem_offset(offset),
-    m_state(memory_file_name, offset, mem_length, n_accounts * sizeof(cma_ledger_single_balance_t)),
+    m_state(memory_file_name, offset, mem_length,
+        checked_prefix_bytes(n_accounts, sizeof(cma_ledger_single_balance_t))),
     records{reinterpret_cast<cma_ledger_single_balance_t *>(m_state.static_memory())},
     m_memory(m_state.managed()),
     m_allocator(*m_memory.find_or_construct<interprocess::void_allocator>(interprocess::unique_instance)(
@@ -1667,7 +1699,7 @@ cma_ledger_single::cma_ledger_single(void *mem_ptr, size_t mem_length, size_t n_
     cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address) :
     max_accounts(n_accounts),
     mem_offset(0),
-    m_state(mem_ptr, mem_length, n_accounts * sizeof(cma_ledger_single_balance_t)),
+    m_state(mem_ptr, mem_length, checked_prefix_bytes(n_accounts, sizeof(cma_ledger_single_balance_t))),
     records{reinterpret_cast<cma_ledger_single_balance_t *>(m_state.static_memory())},
     m_memory(m_state.managed()),
     m_allocator(*m_memory.find_or_construct<interprocess::void_allocator>(interprocess::unique_instance)(

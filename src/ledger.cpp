@@ -130,7 +130,7 @@ auto cma_ledger_fini(cma_ledger_t *ledger) -> int try {
     if (!ledger_ptr->is_initialized()) {
         throw CmaException("Invalid ledger ptr", -EINVAL);
     }
-    ledger_ptr->cma_ledger_base::~cma_ledger_base();
+    ledger_ptr->~cma_ledger_base();
     return cma_ledger_result_success();
 } catch (...) {
     return cma_ledger_result_failure();

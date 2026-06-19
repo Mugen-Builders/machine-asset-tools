@@ -75,7 +75,14 @@ protected:
     virtual void flush();
 
 public:
-    ~cma_ledger_base();
+    cma_ledger_base() = default;
+    // Polymorphic owner of placement-new'd state / memory mappings: virtual dtor so cma_ledger_fini
+    // (which destroys through cma_ledger_base*) runs the derived destructor; non-copyable/non-movable.
+    virtual ~cma_ledger_base();
+    cma_ledger_base(const cma_ledger_base &) = delete;
+    auto operator=(const cma_ledger_base &) -> cma_ledger_base & = delete;
+    cma_ledger_base(cma_ledger_base &&) = delete;
+    auto operator=(cma_ledger_base &&) -> cma_ledger_base & = delete;
 
     [[nodiscard]] auto is_initialized() const -> bool;
 
@@ -85,12 +92,12 @@ public:
     virtual void retrieve_asset(cma_ledger_asset_id_t *asset_id, cma_token_address_t *token_address,
         cma_token_id_t *token_id, cma_amount_t *out_total_supply, cma_ledger_asset_type_t &asset_type,
         cma_ledger_retrieve_operation_t operation) = 0;
-    virtual auto find_asset(cma_ledger_asset_id_t asset_id, cma_ledger_asset_type_t *asset_type,
+    [[nodiscard]] virtual auto find_asset(cma_ledger_asset_id_t asset_id, cma_ledger_asset_type_t *asset_type,
         cma_token_address_t *token_address, cma_token_id_t *token_id, cma_amount_t *supply) -> bool = 0;
 
     virtual auto get_account_count() -> size_t = 0;
-    virtual auto find_account(cma_ledger_account_id_t account_id, cma_ledger_account_t *account, size_t *n_balances)
-        -> bool = 0;
+    [[nodiscard]] virtual auto find_account(cma_ledger_account_id_t account_id, cma_ledger_account_t *account,
+        size_t *n_balances) -> bool = 0;
     virtual void retrieve_account(cma_ledger_account_id_t *account_id, cma_ledger_account_t *account,
         const void *addr_accid, size_t *n_balances, cma_ledger_account_type_t &account_type,
         cma_ledger_retrieve_operation_t operation) = 0;

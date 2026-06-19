@@ -74,3 +74,11 @@ auto u64_to_amount(uint64_t value, cma_amount_t &out) -> void {
         value >>= carry_shift;
     }
 }
+
+auto checked_mul(size_t a, size_t b, size_t &out) -> bool {
+    return !__builtin_mul_overflow(a, b, &out);
+}
+
+auto checked_add(size_t a, size_t b, size_t &out) -> bool {
+    return !__builtin_add_overflow(a, b, &out);
+}
