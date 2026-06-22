@@ -47,3 +47,38 @@ auto is_zero(const cma_amount_t &amount) -> bool {
     static const cma_amount_t zero = {.data = {0}};
     return std::memcmp(amount.data, zero.data, sizeof(amount.data)) == 0;
 }
+
+auto amount_to_u64(const cma_amount_t &amount, uint64_t &out) -> bool {
+    constexpr size_t low_bytes = sizeof(uint64_t);
+    // The value fits in 64 bits only if every high byte (all but the low 8, big-endian) is zero.
+    for (size_t i = 0; i < sizeof(amount.data) - low_bytes; ++i) {
+        if (amount.data[i] != 0) {
+            return false;
+        }
+    }
+    uint64_t value = 0;
+    for (size_t i = sizeof(amount.data) - low_bytes; i < sizeof(amount.data); ++i) {
+        value = (value << carry_shift) | amount.data[i];
+    }
+    out = value;
+    return true;
+}
+
+auto u64_to_amount(uint64_t value, cma_amount_t &out) -> void {
+    constexpr size_t low_bytes = sizeof(uint64_t);
+    for (size_t i = 0; i < sizeof(out.data); ++i) {
+        out.data[i] = 0;
+    }
+    for (size_t i = 0; i < low_bytes; ++i) {
+        out.data[sizeof(out.data) - 1 - i] = static_cast<uint8_t>(value & 0xFFU);
+        value >>= carry_shift;
+    }
+}
+
+auto checked_mul(size_t a, size_t b, size_t &out) -> bool {
+    return !__builtin_mul_overflow(a, b, &out);
+}
+
+auto checked_add(size_t a, size_t b, size_t &out) -> bool {
+    return !__builtin_add_overflow(a, b, &out);
+}

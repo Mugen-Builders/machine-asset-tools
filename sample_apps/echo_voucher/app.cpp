@@ -13,12 +13,26 @@ extern "C" {
 
 #include <libcma/parser.h>
 }
+#ifndef WALLET_APP_H
+#define WALLET_APP_H
 
-#define CONFIG_ETHER_PORTAL_ADDRESS {0xa6, 0x32, 0xc5, 0xc0, 0x58, 0x12, 0xc6, 0xa6, 0x14, 0x9b, 0x7a, 0xf5, 0xc5, 0x61, 0x17, 0xd1, 0xd2, 0x60, 0x38, 0x28}
-#define CONFIG_ERC20_PORTAL_ADDRESS {0xac, 0xa6, 0x58, 0x6a, 0xc, 0xf0, 0x5b, 0xd8, 0x31, 0xf2, 0x50, 0x1e, 0x7b, 0x4a, 0xea, 0x55, 0xd, 0xa6, 0x56, 0x2d}
-#define CONFIG_ERC721_PORTAL_ADDRESS {0x9e, 0x88, 0x51, 0xda, 0xdb, 0x2b, 0x77, 0x10, 0x39, 0x28, 0x51, 0x88, 0x46, 0xc4, 0x67, 0x8d, 0x48, 0xb5, 0xe3, 0x71}
-#define CONFIG_ERC1155_SINGLE_PORTAL_ADDRESS {0x18, 0x55, 0x83, 0x98, 0xdd, 0x1a, 0x8c, 0xe2, 0x9, 0x56, 0x28, 0x7a, 0x4d, 0xa7, 0xb7, 0x6a, 0xe7, 0xa9, 0x66, 0x62}
-#define CONFIG_ERC1155_BATCH_PORTAL_ADDRESS {0xe2, 0x46, 0xab, 0xb9, 0x74, 0xb3, 0x7, 0x49, 0xd, 0x9c, 0x69, 0x32, 0xf4, 0x8e, 0xbe, 0x79, 0xde, 0x72, 0x33, 0x8a}
+#define CONFIG_ETHER_PORTAL_ADDRESS                                                                                    \
+    {0x8b, 0x53, 0x32, 0x75, 0x75, 0xac, 0x99, 0x9b, 0xdf, 0xa8, 0x00, 0x3f, 0x4b, 0x51, 0x34, 0xdf, 0xf9, 0x02, 0x75, \
+        0x16}
+#define CONFIG_ERC20_PORTAL_ADDRESS                                                                                    \
+    {0x22, 0xe5, 0x75, 0x11, 0xc3, 0x0c, 0xce, 0x6c, 0xda, 0xa7, 0x42, 0xe1, 0x3c, 0xe3, 0xb7, 0x74, 0xfd, 0xc6, 0x63, \
+        0xb1}
+#define CONFIG_ERC721_PORTAL_ADDRESS                                                                                   \
+    {0xca, 0x3a, 0x0a, 0x47, 0x91, 0x5c, 0x12, 0xf0, 0x20, 0xcf, 0x70, 0xb9, 0x38, 0xac, 0xc8, 0xe7, 0x44, 0x41, 0x4c, \
+        0xb8}
+#define CONFIG_ERC1155_SINGLE_PORTAL_ADDRESS                                                                           \
+    {0x13, 0x66, 0x3e, 0x19, 0x36, 0x73, 0x75, 0x6a, 0x02, 0xe8, 0x4b, 0x72, 0x4b, 0x8a, 0x34, 0x22, 0xa9, 0xa7, 0xaa, \
+        0xb4}
+#define CONFIG_ERC1155_BATCH_PORTAL_ADDRESS                                                                            \
+    {0x36, 0x49, 0xc5, 0xe2, 0xde, 0x91, 0xc6, 0x9a, 0x7b, 0xb8, 0x0d, 0x86, 0x4f, 0x00, 0x39, 0xda, 0x5e, 0x51, 0x10, \
+        0x96}
+
+#endif // WALLET_APP_H
 
 ////////////////////////////////////////////////////////////////////////////////
 // Abi utilities.
@@ -135,8 +149,7 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
     cmt_rollup_advance_t input{};
     int err = cmt_rollup_read_advance_state(rollup, &input);
     if (err < 0) {
-        std::ignore =
-            std::fprintf(stderr, "[app] unable to read advance state: %s\n", std::strerror(-err));
+        std::ignore = std::fprintf(stderr, "[app] unable to read advance state: %s\n", std::strerror(-err));
         std::ignore = std::fprintf(stderr, "[app] forcing exit\n");
         exit(-EINVAL); // force exit. Exceptional error
     }
@@ -145,7 +158,7 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
     // Ether Deposit?
     if (input.msg_sender == ETHER_PORTAL_ADDRESS) {
-        std::ignore = std::fprintf(stdout,"[app] received ether deposit\n");
+        std::ignore = std::fprintf(stdout, "[app] received ether deposit\n");
         // decode deposit
         cma_parser_input_t parser_input;
         err = cma_parser_decode_advance(CMA_PARSER_INPUT_TYPE_ETHER_DEPOSIT, &input, &parser_input);
@@ -158,8 +171,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
         // encode voucher
         cma_parser_voucher_data_t voucher_req = {};
-        std::ignore =
-            std::copy_n(std::begin(parser_input.ether_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH, std::begin(voucher_req.receiver.data));
+        std::ignore = std::copy_n(std::begin(parser_input.ether_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH,
+            std::begin(voucher_req.receiver.data));
         std::ignore = std::copy_n(std::begin(parser_input.ether_deposit.amount.data), CMA_ABI_U256_LENGTH,
             std::begin(voucher_req.ether.amount.data));
 
@@ -180,13 +193,13 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
             std::ignore = rollup_emit_report(rollup, error_report{-EINVAL});
             return false;
         }
-        std::ignore = std::fprintf(stdout,"[app] voucher sent\n");
+        std::ignore = std::fprintf(stdout, "[app] voucher sent\n");
         return true;
     }
 
     // Erc20 Deposit?
     if (input.msg_sender == ERC20_PORTAL_ADDRESS) {
-        std::ignore = std::fprintf(stdout,"[app] received erc20 deposit\n");
+        std::ignore = std::fprintf(stdout, "[app] received erc20 deposit\n");
         // decode deposit
         cma_parser_input_t parser_input;
         err = cma_parser_decode_advance(CMA_PARSER_INPUT_TYPE_ERC20_DEPOSIT, &input, &parser_input);
@@ -199,8 +212,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
         // encode voucher
         cma_parser_voucher_data_t voucher_req = {};
-        std::ignore =
-            std::copy_n(std::begin(parser_input.erc20_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH, std::begin(voucher_req.receiver.data));
+        std::ignore = std::copy_n(std::begin(parser_input.erc20_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH,
+            std::begin(voucher_req.receiver.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc20_deposit.token.data), CMA_ABI_ADDRESS_LENGTH,
             std::begin(voucher_req.erc20.token.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc20_deposit.amount.data), CMA_ABI_U256_LENGTH,
@@ -224,13 +237,13 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
             std::ignore = rollup_emit_report(rollup, error_report{-EINVAL});
             return false;
         }
-        std::ignore = std::fprintf(stdout,"[app] voucher sent\n");
+        std::ignore = std::fprintf(stdout, "[app] voucher sent\n");
         return true;
     }
 
     // Erc721 Deposit?
     if (input.msg_sender == ERC721_PORTAL_ADDRESS) {
-        std::ignore = std::fprintf(stdout,"[app] received erc721 deposit\n");
+        std::ignore = std::fprintf(stdout, "[app] received erc721 deposit\n");
         // decode deposit
         cma_parser_input_t parser_input;
         err = cma_parser_decode_advance(CMA_PARSER_INPUT_TYPE_ERC721_DEPOSIT, &input, &parser_input);
@@ -243,8 +256,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
         // encode voucher
         cma_parser_voucher_data_t voucher_req = {};
-        std::ignore =
-            std::copy_n(std::begin(parser_input.erc721_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH, std::begin(voucher_req.receiver.data));
+        std::ignore = std::copy_n(std::begin(parser_input.erc721_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH,
+            std::begin(voucher_req.receiver.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc721_deposit.token.data), CMA_ABI_ADDRESS_LENGTH,
             std::begin(voucher_req.erc721.token.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc721_deposit.token_id.data), CMA_ABI_U256_LENGTH,
@@ -268,13 +281,13 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
             std::ignore = rollup_emit_report(rollup, error_report{-EINVAL});
             return false;
         }
-        std::ignore = std::fprintf(stdout,"[app] erc721 voucher sent\n");
+        std::ignore = std::fprintf(stdout, "[app] erc721 voucher sent\n");
         return true;
     }
 
     // Erc1155 single Deposit?
     if (input.msg_sender == ERC1155_SINGLE_PORTAL_ADDRESS) {
-        std::ignore = std::fprintf(stdout,"[app] received erc1155 single deposit\n");
+        std::ignore = std::fprintf(stdout, "[app] received erc1155 single deposit\n");
         // decode deposit
         cma_parser_input_t parser_input;
         err = cma_parser_decode_advance(CMA_PARSER_INPUT_TYPE_ERC1155_SINGLE_DEPOSIT, &input, &parser_input);
@@ -287,8 +300,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
         // encode voucher
         cma_parser_voucher_data_t voucher_req = {};
-        std::ignore =
-            std::copy_n(std::begin(parser_input.erc1155_single_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH, std::begin(voucher_req.receiver.data));
+        std::ignore = std::copy_n(std::begin(parser_input.erc1155_single_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH,
+            std::begin(voucher_req.receiver.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc1155_single_deposit.token.data), CMA_ABI_ADDRESS_LENGTH,
             std::begin(voucher_req.erc1155_single.token.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc1155_single_deposit.token_id.data), CMA_ABI_U256_LENGTH,
@@ -299,7 +312,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
         uint8_t erc1155_single_payload[CMA_PARSER_ERC1155_SINGLE_VOUCHER_PAYLOAD_MIN_SIZE];
         cma_voucher_t voucher = {.payload = {.length = sizeof(erc1155_single_payload), .data = erc1155_single_payload}};
 
-        err = cma_parser_encode_voucher(CMA_PARSER_VOUCHER_TYPE_ERC1155_SINGLE, &input.app_contract, &voucher_req, &voucher);
+        err = cma_parser_encode_voucher(CMA_PARSER_VOUCHER_TYPE_ERC1155_SINGLE, &input.app_contract, &voucher_req,
+            &voucher);
         if (err < 0) {
             std::ignore = std::fprintf(stderr, "[app] unable to encode erc1155_single voucher: %d - %s\n", -err,
                 cma_parser_get_last_error_message());
@@ -314,13 +328,13 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
             std::ignore = rollup_emit_report(rollup, error_report{-EINVAL});
             return false;
         }
-        std::ignore = std::fprintf(stdout,"[app] erc1155_single voucher sent\n");
+        std::ignore = std::fprintf(stdout, "[app] erc1155_single voucher sent\n");
         return true;
     }
 
     // Erc1155 batch Deposit?
     if (input.msg_sender == ERC1155_BATCH_PORTAL_ADDRESS) {
-        std::ignore = std::fprintf(stdout,"[app] received erc1155 batch deposit\n");
+        std::ignore = std::fprintf(stdout, "[app] received erc1155 batch deposit\n");
         // decode deposit
         cma_parser_input_t parser_input;
         err = cma_parser_decode_advance(CMA_PARSER_INPUT_TYPE_ERC1155_BATCH_DEPOSIT, &input, &parser_input);
@@ -333,8 +347,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
 
         // encode voucher
         cma_parser_voucher_data_t voucher_req = {};
-        std::ignore =
-            std::copy_n(std::begin(parser_input.erc1155_batch_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH, std::begin(voucher_req.receiver.data));
+        std::ignore = std::copy_n(std::begin(parser_input.erc1155_batch_deposit.sender.data), CMA_ABI_ADDRESS_LENGTH,
+            std::begin(voucher_req.receiver.data));
         std::ignore = std::copy_n(std::begin(parser_input.erc1155_batch_deposit.token.data), CMA_ABI_ADDRESS_LENGTH,
             std::begin(voucher_req.erc1155_batch.token.data));
         voucher_req.erc1155_batch.token_ids.length = parser_input.erc1155_batch_deposit.token_ids.length;
@@ -347,7 +361,8 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
         uint8_t *erc1155_batch_payload = new uint8_t[payload_size];
         cma_voucher_t voucher = {.payload = {.length = payload_size, .data = erc1155_batch_payload}};
 
-        err = cma_parser_encode_voucher(CMA_PARSER_VOUCHER_TYPE_ERC1155_BATCH, &input.app_contract, &voucher_req, &voucher);
+        err = cma_parser_encode_voucher(CMA_PARSER_VOUCHER_TYPE_ERC1155_BATCH, &input.app_contract, &voucher_req,
+            &voucher);
         if (err < 0) {
             std::ignore = std::fprintf(stderr, "[app] unable to encode erc1155_batch voucher: %d - %s\n", -err,
                 cma_parser_get_last_error_message());
@@ -362,7 +377,7 @@ auto advance_state(cmt_rollup_t *rollup) -> bool {
             std::ignore = rollup_emit_report(rollup, error_report{-EINVAL});
             return false;
         }
-        std::ignore = std::fprintf(stdout,"[app] erc1155_batch voucher sent\n");
+        std::ignore = std::fprintf(stdout, "[app] erc1155_batch voucher sent\n");
         delete[] erc1155_batch_payload;
         erc1155_batch_payload = nullptr;
         return true;

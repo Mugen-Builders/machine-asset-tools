@@ -67,11 +67,6 @@ typedef enum {
     CMA_LEDGER_ACCOUNT_TYPE_ACCOUNT_ID,
 } cma_ledger_account_type_t;
 
-typedef enum {
-    CMA_LEDGER_OPEN_ONLY,
-    CMA_LEDGER_CREATE_ONLY,
-} cma_ledger_memory_mode_t;
-
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpedantic"
 typedef struct cma_ledger_account {
@@ -105,12 +100,23 @@ CMA_LEDGER_API int cma_ledger_init(cma_ledger_t *ledger);
 CMA_LEDGER_API int cma_ledger_fini(cma_ledger_t *ledger);
 CMA_LEDGER_API int cma_ledger_reset(cma_ledger_t *ledger);
 
-CMA_LEDGER_API int cma_ledger_init_file(cma_ledger_t *ledger, const char *memory_file_name,
-    cma_ledger_memory_mode_t mode, size_t offset, size_t mem_length, size_t n_accounts, size_t n_assets,
-    size_t n_balances);
+CMA_LEDGER_API int cma_ledger_init_file(cma_ledger_t *ledger, const char *memory_file_name, size_t offset,
+    size_t mem_length, size_t n_accounts, size_t n_assets, size_t n_balances);
 
 CMA_LEDGER_API int cma_ledger_init_buffer(cma_ledger_t *ledger, void *buffer, size_t mem_length, size_t n_accounts,
     size_t n_assets, size_t n_balances);
+
+// Initialize a single-asset ledger over a memory-mapped file (create-or-open).
+// Balances are 64-bit; the asset is fixed at init and immutable. asset_type must be
+// CMA_LEDGER_ASSET_TYPE_BASE (ether, token_address NULL) or CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS
+// (ERC20, token_address required). n_accounts is the capacity of the withdrawable balance drive.
+CMA_LEDGER_API int cma_ledger_init_single_file(cma_ledger_t *ledger, const char *memory_file_name, size_t offset,
+    size_t mem_length, size_t n_accounts, cma_ledger_asset_type_t asset_type,
+    const cma_token_address_t *token_address);
+
+// Initialize a single-asset ledger over a caller-provided buffer (non-persistent).
+CMA_LEDGER_API int cma_ledger_init_single_buffer(cma_ledger_t *ledger, void *buffer, size_t mem_length,
+    size_t n_accounts, cma_ledger_asset_type_t asset_type, const cma_token_address_t *token_address);
 
 // Retrieve/create an asset
 // try to retrieve: If id is defined, fill with the asset details, otherwise fill with id

@@ -49,6 +49,40 @@ void test_init_and_reset(void) {
     printf("%s passed\n", __FUNCTION__);
 }
 
+// Exercise repeated init/populate/fini cycles. With the virtual-destructor fix, each cma_ledger_fini
+// fully destroys the backend (freeing the basic backend's maps); a regression that only runs the base
+// destructor would leak every cycle. This smoke-tests that teardown is clean and reusable.
+void test_init_fini_cycles(void) {
+    // clang-format off
+    cma_amount_t amount = {.data = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+        0x00, 0x04,
+    }};
+    // clang-format on
+
+    for (int i = 0; i < 1000; ++i) {
+        cma_ledger_t ledger;
+        assert(cma_ledger_init(&ledger) == CMA_LEDGER_SUCCESS);
+
+        cma_ledger_asset_id_t asset_id;
+        cma_ledger_asset_type_t asset_type = CMA_LEDGER_ASSET_TYPE_ID;
+        assert(cma_ledger_retrieve_asset(&ledger, &asset_id, NULL, NULL, NULL, &asset_type, CMA_LEDGER_OP_CREATE) ==
+            CMA_LEDGER_SUCCESS);
+
+        cma_ledger_account_id_t account_id;
+        cma_ledger_account_type_t account_type = CMA_LEDGER_ACCOUNT_TYPE_ID;
+        assert(cma_ledger_retrieve_account(&ledger, &account_id, NULL, NULL, NULL, &account_type,
+                   CMA_LEDGER_OP_CREATE) == CMA_LEDGER_SUCCESS);
+
+        assert(cma_ledger_deposit(&ledger, asset_id, account_id, &amount) == CMA_LEDGER_SUCCESS);
+
+        assert(cma_ledger_fini(&ledger) == CMA_LEDGER_SUCCESS);
+    }
+    printf("%s passed\n", __FUNCTION__);
+}
+
 void test_asset_id(void) {
     cma_ledger_t ledger;
     assert(cma_ledger_init(&ledger) == CMA_LEDGER_SUCCESS);
@@ -950,6 +984,7 @@ void test_transfer(void) {
 int main(void) {
     test_init_and_fini();
     test_init_and_reset();
+    test_init_fini_cycles();
     test_asset_id();
     test_asset_with_token_address();
     test_asset_with_token_address_and_id();

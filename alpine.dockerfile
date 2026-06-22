@@ -2,7 +2,7 @@
 # builder
 ARG IMAGE_NAME=riscv64/alpine
 ARG IMAGE_TAG=3.22.3
-ARG MACHINE_GUEST_TOOLS_VERSION=0.17.1-r1
+ARG MACHINE_GUEST_TOOLS_VERSION=0.17.2-r1
 ARG NLOHMANN_JSON_VERSION=3.12.0
 ARG NLOHMANN_JSON_SHA=aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
 
@@ -10,10 +10,9 @@ FROM --platform=linux/riscv64 ${IMAGE_NAME}:${IMAGE_TAG} AS base
 
 # Install guest tools
 ARG MACHINE_GUEST_TOOLS_VERSION
-ADD --chmod=644 https://edubart.github.io/linux-packages/apk/keys/cartesi-apk-key.rsa.pub /etc/apk/keys/cartesi-apk-key.rsa.pub
-RUN echo "https://edubart.github.io/linux-packages/apk/stable" >> /etc/apk/repositories
-RUN apk update && \
-    apk add cartesi-machine-guest-tools=${MACHINE_GUEST_TOOLS_VERSION}
+ADD --chmod=644 https://cartesi.github.io/linux-packages/apk/keys/cartesi-apk-key.rsa.pub /etc/apk/keys/cartesi-apk-key.rsa.pub
+RUN echo "https://cartesi.github.io/linux-packages/apk/stable" >> /etc/apk/repositories
+RUN apk update && apk add cartesi-machine-guest-tools=${MACHINE_GUEST_TOOLS_VERSION}
 
 FROM base AS builder
 

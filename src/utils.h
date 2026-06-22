@@ -1,6 +1,7 @@
 #ifndef CMA_UTILS_H
 #define CMA_UTILS_H
 
+#include <cstddef> // for size_t
 #include <cstring> // for string class
 #include <exception>
 #include <string> // for string class
@@ -12,6 +13,17 @@ extern "C" {
 auto amount_checked_add(cma_amount_t &res, const cma_amount_t &amount_a, const cma_amount_t &amount_b) -> bool;
 auto amount_checked_sub(cma_amount_t &res, const cma_amount_t &amount_a, const cma_amount_t &amount_b) -> bool;
 auto is_zero(const cma_amount_t &amount) -> bool;
+
+// Convert a 256-bit big-endian amount to a 64-bit value.
+// Returns false (without writing out) if the amount does not fit in 64 bits (any high byte set).
+auto amount_to_u64(const cma_amount_t &amount, uint64_t &out) -> bool;
+// Convert a 64-bit value to a 256-bit big-endian amount.
+auto u64_to_amount(uint64_t value, cma_amount_t &out) -> void;
+
+// Overflow-checked size_t arithmetic. Return false (without writing out) when the operation
+// overflows size_t; used to guard drive/heap size computations against wraparound.
+[[nodiscard]] auto checked_mul(size_t a, size_t b, size_t &out) -> bool;
+[[nodiscard]] auto checked_add(size_t a, size_t b, size_t &out) -> bool;
 
 // Custom exception class
 class CmaException : public std::exception {
