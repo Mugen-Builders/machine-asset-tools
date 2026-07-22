@@ -22,7 +22,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "i-hasher.h"
+#include "machine-hasher.h"
 
 /// \file
 /// \brief Complete Merkle tree implementation.
@@ -105,7 +105,6 @@ const complete_merkle_tree::hash_type &complete_merkle_tree::get_node_hash(addre
 }
 
 void complete_merkle_tree::bubble_up() {
-    hasher_type h;
     // Go bottom up, updating hashes
     for (int log2_next_size = get_log2_leaf_size() + 1; log2_next_size <= get_log2_root_size(); ++log2_next_size) {
         auto log2_prev_size = log2_next_size - 1;
@@ -122,11 +121,11 @@ void complete_merkle_tree::bubble_up() {
         auto last_safe_entry = prev.size() / 2;
         // Do all entries for which we have two non-pristine children
         for (; first_entry < last_safe_entry; ++first_entry) {
-            get_concat_hash(h, prev[2 * first_entry], prev[(2 * first_entry) + 1], next[first_entry]);
+            get_concat_hash(prev[2 * first_entry], prev[(2 * first_entry) + 1], next[first_entry]);
         }
         // Maybe do last odd entry
         if (prev.size() > 2 * last_safe_entry) {
-            get_concat_hash(h, prev.back(), m_pristine.get_hash(log2_prev_size), next[last_safe_entry]);
+            get_concat_hash(prev.back(), m_pristine.get_hash(log2_prev_size), next[last_safe_entry]);
         }
     }
 }

@@ -24,7 +24,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 # Install guest tools
 ARG MACHINE_GUEST_TOOLS_VERSION
 ADD https://github.com/cartesi/machine-guest-tools/releases/download/v${MACHINE_GUEST_TOOLS_VERSION}/machine-guest-tools_riscv64.deb /tmp/
-RUN dpkg -i /tmp/machine-guest-tools_riscv64.deb
+RUN apt-get install -y --no-install-recommends /tmp/machine-guest-tools_riscv64.deb
 RUN rm /tmp/machine-guest-tools_riscv64.deb
 
 # # Install guest toolsRUN apt-get update && apt-get install -y ca-certificates

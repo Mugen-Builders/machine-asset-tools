@@ -107,7 +107,9 @@ CMA_LEDGER_API int cma_ledger_init_buffer(cma_ledger_t *ledger, void *buffer, si
     size_t n_assets, size_t n_balances);
 
 // Initialize a single-asset ledger over a memory-mapped file (create-or-open).
-// Balances are 64-bit; the asset is fixed at init and immutable. asset_type must be
+// Withdrawable (wallet-address) balances are uint96, stored in 32-byte drive records as
+// [u64 lo | u32 hi (little-endian) | 20-byte address]; virtual balances and the total supply are
+// full 256-bit amounts. The asset is fixed at init and immutable. asset_type must be
 // CMA_LEDGER_ASSET_TYPE_BASE (ether, token_address NULL) or CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS
 // (ERC20, token_address required). n_accounts is the capacity of the withdrawable balance drive.
 CMA_LEDGER_API int cma_ledger_init_single_file(cma_ledger_t *ledger, const char *memory_file_name, size_t offset,

@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "keccak-256-hasher.h"
+#include "machine-hasher.h"
 
 /// \file
 /// \brief Pristine Merkle tree interface.
@@ -30,9 +30,6 @@ namespace cartesi {
 /// \brief Hashes of pristine subtrees for a range of sizes
 class pristine_merkle_tree {
 public:
-    /// \brief Hasher class.
-    using hasher_type = keccak_256_hasher;
-
     /// \brief Storage for a hash.
     using hash_type = machine_hash;
 

@@ -14,11 +14,11 @@ auto amount_checked_add(cma_amount_t &res, const cma_amount_t &amount_a, const c
 auto amount_checked_sub(cma_amount_t &res, const cma_amount_t &amount_a, const cma_amount_t &amount_b) -> bool;
 auto is_zero(const cma_amount_t &amount) -> bool;
 
-// Convert a 256-bit big-endian amount to a 64-bit value.
-// Returns false (without writing out) if the amount does not fit in 64 bits (any high byte set).
-auto amount_to_u64(const cma_amount_t &amount, uint64_t &out) -> bool;
-// Convert a 64-bit value to a 256-bit big-endian amount.
-auto u64_to_amount(uint64_t value, cma_amount_t &out) -> void;
+// Convert a 256-bit big-endian amount to a 96-bit value split as low 64 bits + high 32 bits.
+// Returns false (without writing out) if the amount does not fit in 96 bits (any high byte set).
+auto amount_to_u96(const cma_amount_t &amount, uint64_t &lo, uint32_t &hi) -> bool;
+// Convert a 96-bit value (low 64 bits + high 32 bits) to a 256-bit big-endian amount.
+auto u96_to_amount(uint64_t lo, uint32_t hi, cma_amount_t &out) -> void;
 
 // Overflow-checked size_t arithmetic. Return false (without writing out) when the operation
 // overflows size_t; used to guard drive/heap size computations against wraparound.
