@@ -156,7 +156,10 @@ public:
 private:
     /// @brief Footer holding metadata for compatibility checks and integrity verification.
     struct MemoryFooter final {
-        static constexpr std::uint64_t VERSION = 1;                        ///< Version for compatibility checks.
+        /// Version for compatibility checks. v2: single-ledger records widened to uint96 balances
+        /// (`[u64 lo | u32 hi | 20B address]`) and its heap amounts (virtual balances, total
+        /// supply) to full 256-bit cma_amount_t — v1 drives would be silently misread.
+        static constexpr std::uint64_t VERSION = 2;
         static constexpr std::uint64_t END_CANARY = 0x8960528b5239c8a6ULL; ///< Value for integrity verification.
 
         std::uint64_t version;            ///< Version number for compatibility checks.

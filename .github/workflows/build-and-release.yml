@@ -21,8 +21,49 @@ jobs:
 
       - name: Test Ubuntu
         run: |
-          make third-party
+          make third-party-boost
           make docker ARGS="test"
+
+  # Native (non-QEMU) build of the library, its tests and the host-side tool. Every dependency is
+  # vendored by "make third-party", so no Cartesi installation is needed on the runner.
+  build-and-test-native:
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+
+    steps:
+      - uses: actions/checkout@v6
+
+      # The Makefile picks up g++-14/gcc-14 automatically when they are installed; libslirp0
+      # provides the libslirp.so.0 that the statically linked libcartesi needs.
+      - name: Install toolchain and deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libslirp0
+
+      - name: Cache third-party downloads
+        uses: actions/cache@v4
+        with:
+          path: third-party/downloads
+          key: third-party-${{ runner.arch }}-${{ hashFiles('Makefile') }}
+
+      - name: third-party
+        run: make third-party
+
+      - name: test
+        run: make test
+
+      - name: account-driver-reader
+        run: make account-driver-reader
 
   build-platforms:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -54,6 +95,12 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+
+      - name: Cache third-party downloads
+        uses: actions/cache@v4
+        with:
+          path: third-party/downloads
+          key: third-party-${{ runner.arch }}-${{ hashFiles('Makefile') }}
 
       - name: Build
         run: |
@@ -109,7 +156,7 @@ jobs:
 
   tools:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-and-test
+    needs: [build-and-test, build-and-test-native]
     runs-on: ${{ matrix.os }}
     environment: Main
     permissions:
@@ -125,23 +172,25 @@ jobs:
             arch: arm64
 
     steps:
-      - name: Download Cartesi machine
-        run: |
-          wget https://github.com/cartesi/machine-emulator/releases/download/v${{ vars.MACHINE_EMULATOR_VERSION }}/machine-emulator_${{ matrix.arch }}.deb
-          sudo apt-get update
-          sudo apt-get install -y ./machine-emulator_${{ matrix.arch }}.deb
-
-      - name: Set up GCC
-        uses: egor-tensin/setup-gcc@v2
-        with:
-          version: 14
-          platform: x64
-
       - uses: actions/checkout@v6
+
+      # libcartesi (headers + static lib) is vendored by "make third-party" from the prebuilt
+      # release package, so nothing Cartesi has to be installed on the runner; libslirp0 provides
+      # the libslirp.so.0 that the statically linked libcartesi needs.
+      - name: Install toolchain and deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libslirp0
+
+      - name: Cache third-party downloads
+        uses: actions/cache@v4
+        with:
+          path: third-party/downloads
+          key: third-party-${{ runner.arch }}-${{ hashFiles('Makefile') }}
 
       - name: setup
         run: |
-          make third-party MACHINE_EMULATOR_VERSION=${{ vars.MACHINE_EMULATOR_VERSION }}
+          make third-party
 
       - name: make tools
         run: |
@@ -150,7 +199,8 @@ jobs:
       - name: make tar
         run: |
           mkdir -p ${{ runner.temp }}/artifacts
-          cd build/tools/ && tar -zcf ${{ runner.temp }}/artifacts/tools_linux_${{ matrix.arch }}.tar.gz account-driver-reader
+          cd "build/$(uname -m)/tools" && \
+            tar -zcf ${{ runner.temp }}/artifacts/tools_linux_${{ matrix.arch }}.tar.gz account-driver-reader
 
       - name: Upload release tools
         uses: softprops/action-gh-release@v3

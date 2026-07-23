@@ -27,7 +27,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "i-hasher.h"
+#include "machine-hasher.h"
 
 namespace cartesi {
 
@@ -169,37 +169,28 @@ public:
     }
 
     ///< \brief Verify if proof is valid
-    ///< \tparam H Hasher class to use
-    ///< \param h Hasher object to use
     ///< \return True if proof is valid, false otherwise
-    template <IHasher H>
-    bool verify(H &&h) const {
-        return bubble_up(std::forward<H>(h), get_target_hash()) == get_root_hash();
+    bool verify() const {
+        return bubble_up(get_target_hash()) == get_root_hash();
     }
 
     ///< \brief Verify if proof is valid
-    ///< \tparam H Hasher class to use
-    ///< \param h Hasher object to use
     ///< \param new_target_hash New target hash to replace
     ///< \return New root hash
-    template <IHasher H>
-    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-    machine_hash bubble_up(H &&h, const machine_hash &new_target_hash) const {
+    machine_hash bubble_up(const machine_hash &new_target_hash) const {
         machine_hash hash = new_target_hash;
         for (int log2_size = get_log2_target_size(); log2_size < get_log2_root_size(); ++log2_size) {
             const int bit = (get_target_address() & (static_cast<uint64_t>(1) << log2_size)) != 0;
             if (bit) {
-                get_concat_hash(h, get_sibling_hash(log2_size), hash, hash);
+                get_concat_hash(get_sibling_hash(log2_size), hash, hash);
             } else {
-                get_concat_hash(h, hash, get_sibling_hash(log2_size), hash);
+                get_concat_hash(hash, get_sibling_hash(log2_size), hash);
             }
         }
         return hash;
     }
 
-    template <IHasher H>
-    // NOLINTNEXTLINE(cppcoreguidelines-missing-std-forward)
-    hash_tree_proof slice(H &&h, int new_log2_root_size, int new_log2_target_size) const {
+    hash_tree_proof slice(int new_log2_root_size, int new_log2_target_size) const {
         if (new_log2_root_size <= 0) {
             throw std::out_of_range{"log2_root_size is not positive"};
         }
@@ -220,9 +211,9 @@ public:
         for (int log2_size = get_log2_target_size(); log2_size < new_log2_target_size; ++log2_size) {
             const auto bit = (get_target_address() & (static_cast<uint64_t>(1) << log2_size)) != 0;
             if (bit) {
-                get_concat_hash(h, get_sibling_hash(log2_size), hash, hash);
+                get_concat_hash(get_sibling_hash(log2_size), hash, hash);
             } else {
-                get_concat_hash(h, hash, get_sibling_hash(log2_size), hash);
+                get_concat_hash(hash, get_sibling_hash(log2_size), hash);
             }
         }
         sliced.set_target_hash(hash);
@@ -230,15 +221,15 @@ public:
             const auto bit = (get_target_address() & (static_cast<uint64_t>(1) << log2_size)) != 0;
             const machine_hash &sibling_hash = get_sibling_hash(log2_size);
             if (bit) {
-                get_concat_hash(h, sibling_hash, hash, hash);
+                get_concat_hash(sibling_hash, hash, hash);
             } else {
-                get_concat_hash(h, hash, sibling_hash, hash);
+                get_concat_hash(hash, sibling_hash, hash);
             }
             sliced.set_sibling_hash(sibling_hash, log2_size);
         }
         sliced.set_root_hash(hash);
         sliced.set_target_address((get_target_address() >> new_log2_target_size) << new_log2_target_size);
-        if (!sliced.verify(h)) {
+        if (!sliced.verify()) {
             throw std::logic_error{"produced invalid sliced proof"};
         }
         return sliced;

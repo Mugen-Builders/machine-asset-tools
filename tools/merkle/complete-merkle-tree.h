@@ -21,8 +21,8 @@
 #include <type_traits>
 #include <vector>
 
-#include "keccak-256-hasher.h"
 #include "hash-tree-proof.h"
+#include "machine-hasher.h"
 #include "pristine-merkle-tree.h"
 
 /// \file
@@ -37,9 +37,6 @@ namespace cartesi {
 /// The tree is optimized to store only the hashes that are not pristine.
 class complete_merkle_tree {
 public:
-    /// \brief Hasher class.
-    using hasher_type = keccak_256_hasher;
-
     /// \brief Storage for a hash.
     using hash_type = machine_hash;
 

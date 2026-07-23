@@ -9,17 +9,25 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-// #include <memory>
+#include <memory>
 // #include <ranges>
 // #include <span>
 // #include <vector>
 #include <cartesi-machine/machine-c-api.h>
+#include <cartesi-machine/machine-c-version.h>
+
+// The machine C API changed incompatibly in 0.20.0 (cm_load_new gained a sharing mode,
+// cm_get_proof a log2_root_size), so an older header would fail in confusing ways. CM_VERSION_NUM
+// itself only exists from 0.20.0 on, hence the defined() check.
+#if !defined(CM_VERSION_NUM) || CM_VERSION_NUM < 20000
+#error "requires cartesi machine-c-api 0.20.0 or newer"
+#endif
 
 #include "complete-merkle-tree.h"
 #include "concepts.h"
 #include "hash-tree-proof.h"
-#include "keccak-256-hasher.h"
 #include "machine-hash.h"
+#include "machine-hasher.h"
 
 // #include "ledger.h" // implicit
 // #include "types.h" // implicit
@@ -27,8 +35,8 @@
 #include "ledger_impl.h"
 
 using cartesi::complete_merkle_tree;
+using cartesi::get_hash;
 using cartesi::hash_tree_proof;
-using cartesi::keccak_256_hasher;
 using cartesi::machine_hash;
 
 // using StateFile;
@@ -76,6 +84,12 @@ std::string address_to_string(const cma_abi_address_t &addr) {
 
 std::string b32_to_string(const cma_token_id_t &val) {
     return to_hex(val.data);
+}
+
+// Format a uint96 balance (the lo/hi halves of a single-asset drive record) as a 0x-hex string;
+// the value can exceed uint64 (and JSON-safe integers), so it is emitted as a string.
+std::string u96_to_string(uint64_t lo, uint32_t hi) {
+    return std::format("0x{:08x}{:016x}", hi, lo);
 }
 
 std::string int_to_hex(int value) {
@@ -262,7 +276,7 @@ void dump_single(cma_ledger_single &ledger) {
             std::cout << ",";
         }
         std::cout << "\n  {\n";
-        std::cout << "    \"balance\": " << record.balance << ",\n";
+        std::cout << R"(    "balance": ")" << u96_to_string(record.balance_lo, record.balance_hi) << '"' << ",\n";
         std::cout << R"(    "owner": ")" << address_to_string(record.address) << '"' << ",\n";
         std::cout << "    \"index\": " << i << ",\n";
         std::cout << "    \"drive_offset\": " << int_to_hex(mem_offset + i * SINGLE_RECORD_SIZE) << "\n";
@@ -274,7 +288,7 @@ void dump_single(cma_ledger_single &ledger) {
 // Dump a single withdrawable balance record (single-asset drive).
 void dump_single(const cma_ledger_single_balance_t &record, size_t index, size_t drive_offset) {
     std::cout << "{\n";
-    std::cout << "  \"balance\": " << record.balance << ",\n";
+    std::cout << R"(  "balance": ")" << u96_to_string(record.balance_lo, record.balance_hi) << '"' << ",\n";
     std::cout << R"(  "owner": ")" << address_to_string(record.address) << '"' << ",\n";
     std::cout << "  \"index\": " << index << ",\n";
     std::cout << "  \"drive_offset\": " << int_to_hex(drive_offset) << "\n";
@@ -294,7 +308,7 @@ auto account_bytes(const partial_ledger_account_balance_t &account) {
 template <std::ranges::sized_range D>
 requires std::same_as<std::ranges::range_value_t<D>, partial_ledger_account_balance_t> auto leaf_hashes(const D &data) {
     return data | std::views::transform([](const auto &account) -> machine_hash {
-        return get_hash(keccak_256_hasher{}, account_bytes(account));
+        return get_hash(account_bytes(account));
     }) | std::ranges::to<std::vector<machine_hash> >();
 }
 
@@ -375,28 +389,26 @@ void dump_single_proof(cma_ledger_single &ledger, size_t index, size_t n_account
 // Load a machine snapshot and print a Merkle proof from the machine root for the data at `offset`
 // (a region of 2^log2_size bytes).
 void dump_machine_full_proof(const std::string &snapshot_path, size_t offset, size_t log2_size) {
-    std::string config_path = snapshot_path + "/config.json";
+    // The machine configuration is read from the snapshot directory itself; config.json is only
+    // checked here so that a wrong path fails with a helpful message instead of an emulator error.
+    const std::string config_path = snapshot_path + "/config.json";
     if (!std::filesystem::exists(snapshot_path) || !std::filesystem::exists(config_path)) {
-        throw std::runtime_error{std::format("coundn'l find snapshot config '{}' ", config_path)};
-    }
-    std::ifstream config_file(config_path);
-    if (!config_file.is_open()) {
-        throw std::runtime_error{std::format("unable to open config '{}'", config_path)};
-    }
-    std::string config_json;
-    std::string line;
-    while (std::getline(config_file, line)) {
-        config_json += line;
+        throw std::runtime_error{std::format("couldn't find snapshot config '{}'", config_path)};
     }
     cm_machine *machine = nullptr;
-    if (cm_load_new(snapshot_path.c_str(), config_json.c_str(), &machine) != CM_ERROR_OK) {
+    // no runtime configuration, and the whole machine state is kept in memory (read-only use)
+    if (cm_load_new(snapshot_path.c_str(), nullptr, CM_SHARING_NONE, &machine) != CM_ERROR_OK) {
         throw std::runtime_error{std::format("failed to load machine: {}", cm_get_last_error_message())};
     }
+    const std::unique_ptr<cm_machine, decltype(&cm_delete)> machine_guard{machine, &cm_delete};
     const char *proof = nullptr;
-    if (cm_get_proof(machine, offset, log2_size, &proof) != CM_ERROR_OK) {
+    if (cm_get_proof(machine, offset, static_cast<int32_t>(log2_size), CM_HASH_TREE_LOG2_ROOT_SIZE, &proof) !=
+        CM_ERROR_OK) {
         throw std::runtime_error{std::format("couldn't get proof: {}", cm_get_last_error_message())};
     }
-    std::cout << proof << '\n';
+    // the proof string is only valid until the next CM_API call (cm_delete, from the guard above)
+    const std::string proof_json{proof};
+    std::cout << proof_json << '\n';
 }
 
 void help() {
@@ -555,34 +567,8 @@ auto main(int argc, const char *argv[]) -> int try {
             size_t offset = value_from_string(argv[i + 2]);
             size_t data_size = value_from_string(argv[i + 3]);
 
-            std::string config_path = snapshot_path + "/config.json";
-            if (!std::filesystem::exists(snapshot_path) || !std::filesystem::exists(config_path)) {
-                throw std::runtime_error{std::format("coundn'l find snapshot config '{}' ", config_path)};
-            }
-
-            std::ifstream config_file(config_path);
-            if (!config_file.is_open()) {
-                throw std::runtime_error{std::format("unable to open config '{}'", config_path)};
-            }
-            std::string config_json;
-            std::string line;
-            while (std::getline(config_file, line)) {
-                config_json += line;
-            }
-
-            cm_machine *machine = nullptr;
-            // if (cm_load_new(machine_snapshot_path.c_str(), config_json.c_str(), CM_SHARING_NONE, &machine) !=
-            // CM_ERROR_OK) { // 0.20.0
-            if (cm_load_new(snapshot_path.c_str(), config_json.c_str(), &machine) != CM_ERROR_OK) {
-                throw std::runtime_error{std::format("failed to load machine: {}", cm_get_last_error_message())};
-            }
-            const char *proof;
             size_t log2_data_size = static_cast<size_t>(std::log2(static_cast<double>(data_size)));
-
-            if (cm_get_proof(machine, offset, log2_data_size, &proof) != CM_ERROR_OK) {
-                throw std::runtime_error{std::format("couldn't get proof: {}", cm_get_last_error_message())};
-            }
-            std::cout << proof << '\n';
+            dump_machine_full_proof(snapshot_path, offset, log2_data_size);
             return 0;
         } else if (strcmp(argv[i], "--help") == 0) {
             help();
@@ -763,34 +749,8 @@ auto main(int argc, const char *argv[]) -> int try {
                         n_balances * ACCOUNT_SIZE / WORD_SIZE}));
             dump(mt->get_proof(balance_index * ACCOUNT_SIZE, log2_leaf_size), balance, drive_offset);
         } else if (dump_full_proof) {
-            std::string config_path = machine_snapshot_path + "/config.json";
-            if (!std::filesystem::exists(machine_snapshot_path) || !std::filesystem::exists(config_path)) {
-                throw std::runtime_error{std::format("coundn'l find snapshot config '{}' ", config_path)};
-            }
-
-            std::ifstream config_file(config_path);
-            if (!config_file.is_open()) {
-                throw std::runtime_error{std::format("unable to open config '{}'", config_path)};
-            }
-            std::string config_json;
-            std::string line;
-            while (std::getline(config_file, line)) {
-                config_json += line;
-            }
-
-            cm_machine *machine = nullptr;
-            // if (cm_load_new(machine_snapshot_path.c_str(), config_json.c_str(), CM_SHARING_NONE, &machine) !=
-            // CM_ERROR_OK) { // 0.20.0
-            if (cm_load_new(machine_snapshot_path.c_str(), config_json.c_str(), &machine) != CM_ERROR_OK) {
-                throw std::runtime_error{std::format("failed to load machine: {}", cm_get_last_error_message())};
-            }
-            const char *proof;
             size_t log2_account_size = static_cast<size_t>(std::log2(static_cast<double>(ACCOUNT_SIZE)));
-
-            if (cm_get_proof(machine, flash_drive_offset + drive_offset, log2_account_size, &proof) != CM_ERROR_OK) {
-                throw std::runtime_error{std::format("couldn't get proof: {}", cm_get_last_error_message())};
-            }
-            std::cout << proof << '\n';
+            dump_machine_full_proof(machine_snapshot_path, flash_drive_offset + drive_offset, log2_account_size);
         } else {
             dump(balance, balance_index, drive_offset);
         }
@@ -850,35 +810,9 @@ auto main(int argc, const char *argv[]) -> int try {
         dump(mt->get_proof(index * ACCOUNT_SIZE, log2_leaf_size), *(account_balance_info.balance),
             account_balance_info.offset);
     } else if (dump_full_proof) {
-        std::string config_path = machine_snapshot_path + "/config.json";
-        if (!std::filesystem::exists(machine_snapshot_path) || !std::filesystem::exists(config_path)) {
-            throw std::runtime_error{std::format("coundn'l find snapshot config '{}' ", config_path)};
-        }
-
-        std::ifstream config_file(config_path);
-        if (!config_file.is_open()) {
-            throw std::runtime_error{std::format("unable to open config '{}'", config_path)};
-        }
-        std::string config_json;
-        std::string line;
-        while (std::getline(config_file, line)) {
-            config_json += line;
-        }
-
-        cm_machine *machine = nullptr;
-        // if (cm_load_new(machine_snapshot_path.c_str(), config_json.c_str(), CM_SHARING_NONE, &machine) !=
-        // CM_ERROR_OK) { // 0.20.0
-        if (cm_load_new(machine_snapshot_path.c_str(), config_json.c_str(), &machine) != CM_ERROR_OK) {
-            throw std::runtime_error{std::format("failed to load machine: {}", cm_get_last_error_message())};
-        }
-        const char *proof;
         size_t log2_account_size = static_cast<size_t>(std::log2(static_cast<double>(ACCOUNT_SIZE)));
-
-        if (cm_get_proof(machine, flash_drive_offset + account_balance_info.offset, log2_account_size, &proof) !=
-            CM_ERROR_OK) {
-            throw std::runtime_error{std::format("couldn't get proof: {}", cm_get_last_error_message())};
-        }
-        std::cout << proof << '\n';
+        dump_machine_full_proof(machine_snapshot_path, flash_drive_offset + account_balance_info.offset,
+            log2_account_size);
     } else {
         dump(account_balance_info);
     }

@@ -8,14 +8,30 @@ TOOLS_DEB ?= build/_deb/machine-asset-tools_riscv64.deb
 TOOLS_TAR_NAME ?= build/_tar/machine-asset-tools
 BOOST_VERSION ?= 1.90.0
 BOOST_VERSION_U := $(subst .,_,$(BOOST_VERSION))
-MACHINE_EMULATOR_VERSION ?= 0.19.0
+MACHINE_EMULATOR_VERSION ?= 0.20.0
 MACHINE_GUEST_TOOLS_VERSION ?= 0.17.2
+NLOHMANN_JSON_VERSION ?= 3.12.0
+NLOHMANN_JSON_SHA ?= aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
 
-CC := $(TOOLCHAIN_PREFIX)gcc
-CXX := $(TOOLCHAIN_PREFIX)g++
+# The library requires GCC 14+ / Clang 19+ (see src/interprocess.hpp). Distributions where the
+# default gcc is older usually ship a versioned gcc-14/g++-14, so prefer it when it is available.
+GCC14 := $(shell command -v $(TOOLCHAIN_PREFIX)gcc-14 2>/dev/null)
+GXX14 := $(shell command -v $(TOOLCHAIN_PREFIX)g++-14 2>/dev/null)
+
+CC := $(if $(GCC14),$(TOOLCHAIN_PREFIX)gcc-14,$(TOOLCHAIN_PREFIX)gcc)
+CXX := $(if $(GXX14),$(TOOLCHAIN_PREFIX)g++-14,$(TOOLCHAIN_PREFIX)g++)
 AR := $(TOOLCHAIN_PREFIX)ar
 
+# Downloader: hosts have either wget (builder image) or curl. Both take "<flag> <file> <url>".
+DOWNLOAD := $(shell command -v wget >/dev/null 2>&1 && echo "wget -O" || echo "curl -fSL -o")
+
 third_party_DIR := third-party
+third_party_download_DIR := $(third_party_DIR)/downloads
+boost_LIB       := $(third_party_DIR)/boost
+guesttools_LIB  := $(third_party_DIR)/libcmt
+cartesi_LIB     := $(third_party_DIR)/cartesi-machine
+nlohmann_LIB    := $(third_party_DIR)/nlohmann
+
 INCLUDE_FLAGS = -Iinclude -I$(third_party_DIR)
 
 CFLAGS += -Wvla -O2 -g -Wall -Wextra \
@@ -51,6 +67,25 @@ LIBCMA_CFLAGS += -Wstrict-aliasing=3 -fPIC
 # Current architecture
 ARCH := $(shell uname -m)
 
+# Debian architecture name, used to pick the prebuilt cartesi-machine package (host builds only)
+DEB_ARCH := $(if $(filter x86_64,$(ARCH)),amd64,$(if $(filter aarch64 arm64,$(ARCH)),arm64,))
+
+# Fail early (and with an actionable message) when the toolchain is too old to build the library.
+# Goals that don't compile anything are exempt, so `make clean`/`docker` still work anywhere.
+NO_TOOLCHAIN_GOALS := clean distclean help docker docker-image docker-shell third-party \
+	third-party-boost third-party-guest-tools \
+	third-party-cartesi-machine third-party-nlohmann-json
+CXX_VERSION_MAJOR := $(shell $(CXX) -dumpversion 2>/dev/null | cut -d. -f1)
+CXX_MIN_VERSION := $(if $(findstring clang,$(shell $(CXX) --version 2>/dev/null | head -1)),19,14)
+CXX_TOO_OLD := $(shell [ "$(CXX_VERSION_MAJOR)" -ge "$(CXX_MIN_VERSION)" ] 2>/dev/null || echo yes)
+
+ifneq ($(filter-out $(NO_TOOLCHAIN_GOALS),$(or $(MAKECMDGOALS),all)),)
+ifeq ($(CXX_TOO_OLD),yes)
+$(error $(CXX) is version '$(CXX_VERSION_MAJOR)', but GCC 14+ / Clang 19+ is required. \
+Install it (e.g. `apt install g++-14`) or point the build at one with `make CXX=<c++> CC=<cc>`)
+endif
+endif
+
 DOCKERFILE ?= ubuntu.dockerfile
 BUILDER_IMAGE ?= libcma-builder
 SH ?= 'bash'
@@ -78,10 +113,57 @@ parser_SRC := \
 	src/parser.cpp \
 	src/parser_impl.cpp \
 
-libcma_OBJDIR    := build/riscv64
+# Objects are kept per architecture: the riscv64 container build and a native host build share the
+# same (bind-mounted) tree and must not clobber each other.
+libcma_OBJDIR    := build/$(ARCH)
 libcma_OBJ       := $(patsubst %.cpp,$(libcma_OBJDIR)/%.o,$(ledger_SRC) $(parser_SRC))
 libcma_LIB       := $(libcma_OBJDIR)/libcma.a
 libcma_SO        := $(libcma_OBJDIR)/libcma.so
+
+#-------------------------------------------------------------------------------
+# libcmt.
+#
+# On the host it is built from the vendored machine-guest-tools sources with the mock io backend
+# (the same choice upstream's "mock" target makes), so no guest-tools installation is needed to
+# build and run the library and its tests.
+#
+# On riscv64 the real io backend is used instead, and that one needs the cartesi Linux kernel
+# headers (<linux/cartesi/cmio.h>), which only exist inside the guest environment — there libcmt
+# comes from the machine-guest-tools package installed in the image, as it always has.
+
+ifeq ($(ARCH),riscv64)
+
+libcmt_LIB       :=
+libcmt_LDFLAGS   := -lcmt
+
+libcmt:
+	@echo "libcmt comes from the machine-guest-tools package on riscv64 (its io backend needs the"
+	@echo "cartesi Linux kernel headers); only host builds compile it from third-party/libcmt."
+
+else
+
+libcmt_SRC       := $(patsubst %,$(guesttools_LIB)/src/%,buf.c abi.c keccak.c merkle.c rollup.c util.c io-mock.c)
+libcmt_OBJ       := $(patsubst $(guesttools_LIB)/src/%.c,$(libcma_OBJDIR)/libcmt/%.o,$(libcmt_SRC))
+# Named libcmt.a inside libcma_OBJDIR so that plain "-L$(libcma_OBJDIR) -lcmt" resolves to it
+# (that is what the sample apps already get through EXTRA_FLAGS).
+libcmt_LIB       := $(libcma_OBJDIR)/libcmt.a
+libcmt_LDFLAGS   := -L$(libcma_OBJDIR) -lcmt
+LIBCMT_CFLAGS    := -ftrivial-auto-var-init=zero -Wstrict-aliasing=3 -fPIC
+
+$(libcmt_SRC): $(guesttools_LIB)
+
+$(libcmt_OBJ): $(libcma_OBJDIR)/libcmt/%.o: $(guesttools_LIB)/src/%.c
+	mkdir -p $(@D)
+	$(CC) $(CFLAGS) $(LIBCMT_CFLAGS) -MT $@ -MMD -MP -MF $(@:.o=.d) -c -o $@ $<
+
+$(libcmt_LIB): $(libcmt_OBJ)
+	$(AR) rcs $@ $^
+
+libcmt: $(libcmt_LIB)
+
+endif
+
+#-------------------------------------------------------------------------------
 
 $(libcma_OBJ): $(libcma_OBJDIR)/%.o: %.cpp
 	mkdir -p $(@D)
@@ -90,23 +172,25 @@ $(libcma_OBJ): $(libcma_OBJDIR)/%.o: %.cpp
 $(libcma_LIB): $(libcma_OBJ)
 	$(AR) rcs $@ $^
 
-$(libcma_SO): $(libcma_OBJ)
-	$(CXX) -shared -o $@ $^ -lcmt
+$(libcma_SO): $(libcma_OBJ) $(libcmt_LIB)
+	$(CXX) -shared -o $@ $(libcma_OBJ) $(libcmt_LDFLAGS)
 
 libcma: $(libcma_LIB) $(libcma_SO)
 
 #-------------------------------------------------------------------------------
 
-third_party_download_DIR := $(third_party_DIR)/downloads
-boost_LIB       := $(third_party_DIR)/boost
-tiny_sha3_LIB   := $(third_party_DIR)/tiny_sha3
-emulator_LIB    := $(third_party_DIR)/machine-emulator
-guesttools_LIB    := $(third_party_DIR)/libcmt
-
-third_party_LIBS := $(boost_LIB) $(tiny_sha3_LIB) $(emulator_LIB) $(guesttools_LIB)
+# cartesi-machine (libcartesi + its C API headers) is only needed by the host-side
+# account-driver-reader tool, and is only published for amd64/arm64.
+third_party_LIBS := $(boost_LIB) $(guesttools_LIB) \
+	$(nlohmann_LIB) $(if $(DEB_ARCH),$(cartesi_LIB),)
 
 third-party: $(third_party_LIBS)
 
+# The directories are order-only prerequisites: a plain prerequisite would re-extract every
+# component on every build (the phony "third_party_DIR" always runs, and the directories' own
+# timestamps change whenever any component is extracted).
+# Note: this target cannot be named after $(third_party_DIR) itself -- that is the name of the
+# "third-party" phony target, and depending on it would be circular.
 third_party_DIR:
 	mkdir -p $(third_party_DIR)
 
@@ -114,89 +198,80 @@ $(third_party_download_DIR):
 	mkdir -p $(third_party_download_DIR)
 
 third-party-boost: $(boost_LIB)
-$(boost_LIB): third_party_DIR $(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz
+$(boost_LIB): $(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz | third_party_DIR
 	tar zxvf $(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz --strip-components 1 -C $(third_party_DIR) boost_$(BOOST_VERSION_U)/boost
 
-$(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz: $(third_party_download_DIR)
-	wget https://archives.boost.io/release/$(BOOST_VERSION)/source/boost_$(BOOST_VERSION_U).tar.gz -O $(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz
+$(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz: | $(third_party_download_DIR)
+	$(DOWNLOAD) $@ https://archives.boost.io/release/$(BOOST_VERSION)/source/boost_$(BOOST_VERSION_U).tar.gz
 
-emulator_tar_FILES	:= complete-merkle-tree.cpp pristine-merkle-tree.cpp complete-merkle-tree.h pristine-merkle-tree.h i-hasher.h keccak-256-hasher.h meta.h merkle-tree-proof.h
-emulator_SRCPATH 	:= machine-emulator-$(MACHINE_EMULATOR_VERSION)/src
-emulator_FILES  	:= $(patsubst %,$(emulator_SRCPATH)/%,$(emulator_tar_FILES))
-emulator_misc_src_FILES := complete-merkle-tree.cpp complete-merkle-tree.h concepts.h hash-tree-proof.h i-hasher.h keccak-256-hasher.h machine-hash.h pristine-merkle-tree.cpp pristine-merkle-tree.h
-emulator_misc_FILES := $(patsubst %,misc/%,$(emulator_misc_src_FILES))
-emulator_SRC		:= complete-merkle-tree.cpp pristine-merkle-tree.cpp
-
-third-party-emulator: $(emulator_LIB)
-$(emulator_LIB): third_party_DIR $(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz
-	mkdir -p $(emulator_LIB)
-	# tar zxvf $(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz --strip-components 2 -C $(emulator_LIB) $(emulator_FILES)
-	cp -t $(emulator_LIB) $(emulator_misc_FILES)
-
-$(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz: $(third_party_download_DIR)
-	wget https://github.com/cartesi/machine-emulator/archive/refs/tags/v$(MACHINE_EMULATOR_VERSION).tar.gz -O $(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz
-
-tiny_sha3_HEADERS 	:= sha3.h
-tiny_sha3_SRC 		:= sha3.c
-tiny_sha3_SRCPATH 	:= tiny_sha3-master
-tiny_sha3_FILES     := $(patsubst %,$(tiny_sha3_SRCPATH)/%,$(tiny_sha3_SRC) $(tiny_sha3_HEADERS))
-tiny_sha3_emulator_SRCPATH 	:= machine-emulator-$(MACHINE_EMULATOR_VERSION)/third-party/tiny_sha3
-tiny_sha3_emulator_FILES     := $(patsubst %,$(tiny_sha3_emulator_SRCPATH)/%,$(tiny_sha3_SRC) $(tiny_sha3_HEADERS))
-
-third-party-tiny-sha3: $(tiny_sha3_LIB)
-$(tiny_sha3_LIB): third_party_DIR $(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz
-	mkdir -p $(tiny_sha3_LIB)
-	tar zxvf $(third_party_download_DIR)/machine-emulator_$(MACHINE_EMULATOR_VERSION).tar.gz --strip-components 3 -C $(tiny_sha3_LIB) $(tiny_sha3_emulator_FILES)
-
-# $(tiny_sha3_LIB): third_party_DIR $(third_party_download_DIR)/tiny_sha3.zip
-# 	unzip -f -j $(third_party_download_DIR)/tiny_sha3.zip $(tiny_sha3_FILES) -d $(tiny_sha3_LIB)
-# $(third_party_download_DIR)/tiny_sha3.zip: $(third_party_download_DIR)
-# 	wget https://github.com/mjosaarinen/tiny_sha3/archive/refs/heads/master.zip -O $(third_party_download_DIR)/tiny_sha3.zip
-
-guesttools_tar_FILES:= include/libcmt/abi.h include/libcmt/buf.h include/libcmt/rollup.h include/libcmt/io.h include/libcmt/merkle.h include/libcmt/keccak.h
-guesttools_tar_FILES:= include/libcmt/abi.h include/libcmt/buf.h include/libcmt/rollup.h include/libcmt/io.h include/libcmt/merkle.h include/libcmt/keccak.h
+# Headers land flat in $(guesttools_LIB) (so that -I$(third_party_DIR) resolves <libcmt/abi.h>),
+# the sources under $(guesttools_LIB)/src — hence the two extractions with different strip depths.
+guesttools_tar_HEADERS := abi.h buf.h rollup.h io.h merkle.h keccak.h util.h
+guesttools_tar_SRC  := abi.c buf.c rollup.c io.c io-mock.c merkle.c keccak.c util.c
 guesttools_SRCPATH 	:= machine-guest-tools-$(MACHINE_GUEST_TOOLS_VERSION)/sys-utils/libcmt
-guesttools_FILES  	:= $(patsubst %,$(guesttools_SRCPATH)/%,$(guesttools_tar_FILES))
+guesttools_HEADER_FILES := $(patsubst %,$(guesttools_SRCPATH)/include/libcmt/%,$(guesttools_tar_HEADERS))
+guesttools_SRC_FILES    := $(patsubst %,$(guesttools_SRCPATH)/src/%,$(guesttools_tar_SRC))
 
 third-party-guest-tools: $(guesttools_LIB)
-$(guesttools_LIB): third_party_DIR $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz
+$(guesttools_LIB): $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz | third_party_DIR
 	mkdir -p $(guesttools_LIB)
-	tar zxvf $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz --strip-components 5 -C $(guesttools_LIB) $(guesttools_FILES)
+	tar zxvf $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz --strip-components 5 -C $(guesttools_LIB) $(guesttools_HEADER_FILES)
+	tar zxvf $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz --strip-components 3 -C $(guesttools_LIB) $(guesttools_SRC_FILES)
 
-$(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz: $(third_party_download_DIR)
-	wget https://github.com/cartesi/machine-guest-tools/archive/refs/tags/v$(MACHINE_GUEST_TOOLS_VERSION).tar.gz -O $(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz
+$(third_party_download_DIR)/machine-guest-tools_$(MACHINE_GUEST_TOOLS_VERSION).tar.gz: | $(third_party_download_DIR)
+	$(DOWNLOAD) $@ https://github.com/cartesi/machine-guest-tools/archive/refs/tags/v$(MACHINE_GUEST_TOOLS_VERSION).tar.gz
+
+#-------------------------------------------------------------------------------
+# nlohmann/json, used by the parser. Vendored so that no system-wide header is needed.
+
+third-party-nlohmann-json: $(nlohmann_LIB)
+$(nlohmann_LIB): | third_party_DIR
+	mkdir -p $(nlohmann_LIB)
+	$(DOWNLOAD) $(nlohmann_LIB)/json.hpp https://github.com/nlohmann/json/releases/download/v$(NLOHMANN_JSON_VERSION)/json.hpp
+	echo "$(NLOHMANN_JSON_SHA)  $(nlohmann_LIB)/json.hpp" | sha256sum -c --quiet
+
+#-------------------------------------------------------------------------------
+# cartesi-machine: the C API headers and the static libcartesi, taken from the prebuilt release
+# package so that no system-wide emulator installation is needed. Only account-driver-reader (a
+# host-side tool) links against it, and packages exist for amd64/arm64 only.
+
+cartesi_INC_DIR := $(cartesi_LIB)/include
+cartesi_LIB_DIR := $(cartesi_LIB)/lib
+cartesi_DEB     := $(third_party_download_DIR)/machine-emulator_$(DEB_ARCH).deb
+
+third-party-cartesi-machine: $(cartesi_LIB)
+$(cartesi_LIB): $(cartesi_DEB) | third_party_DIR
+	mkdir -p $(cartesi_INC_DIR) $(cartesi_LIB_DIR)
+	ar p $(cartesi_DEB) data.tar.xz | tar Jx --strip-components 3 -C $(cartesi_INC_DIR) --wildcards './usr/include/cartesi-machine'
+	ar p $(cartesi_DEB) data.tar.xz | tar Jx --strip-components 3 -C $(cartesi_LIB_DIR) './usr/lib/libcartesi.a'
+
+$(cartesi_DEB): | $(third_party_download_DIR)
+	@test -n "$(DEB_ARCH)" || { echo "no prebuilt cartesi-machine package for $(ARCH)"; exit 1; }
+	$(DOWNLOAD) $@ https://github.com/cartesi/machine-emulator/releases/download/v$(MACHINE_EMULATOR_VERSION)/machine-emulator_$(DEB_ARCH).deb
 
 #-------------------------------------------------------------------------------
 
 # CXXFLAGS = -MMD --std=c++23 -O2 -Wall -pedantic $(INC)
 # CFLAGS = -MMD -O2 -Wall -pedantic $(INC)
 
-tools_OBJDIR    := build/tools
+tools_OBJDIR    := build/$(ARCH)/tools
 tools_SRC := \
 	tools/account-driver-reader.cpp
 
-SHA3_INC = -I$(tiny_sha3_LIB)
-EMULATOR_INC = -I$(emulator_LIB)
+# tools/merkle holds the hash-tree code the tool needs to prove drive contents without a machine.
+# It is derived from the emulator's own Merkle sources, and hashes through libcartesi
+# (cm_get_hash/cm_get_concat_hash), so it needs the cartesi-machine headers as well.
+merkle_DIR := tools/merkle
+TOOLS_INC = -I$(merkle_DIR)
 
-TOOLS_INC = $(SHA3_INC) $(EMULATOR_INC)
+MERKLE_SRC := $(patsubst %,$(merkle_DIR)/%,complete-merkle-tree.cpp pristine-merkle-tree.cpp)
+MERKLE_OBJ := $(patsubst %.cpp,$(tools_OBJDIR)/%.o,$(MERKLE_SRC))
 
-SHA3_SRC     := $(patsubst %,$(tiny_sha3_LIB)/%,$(tiny_sha3_SRC))
-SHA3_OBJ     := $(patsubst %.c,$(tools_OBJDIR)/%.o,$(SHA3_SRC))
-EMULATOR_SRC := $(patsubst %,$(emulator_LIB)/%,$(emulator_SRC))
-EMULATOR_OBJ := $(patsubst %.cpp,$(tools_OBJDIR)/%.o,$(EMULATOR_SRC))
-
-$(SHA3_SRC): $(tiny_sha3_LIB)
-$(EMULATOR_SRC): $(emulator_LIB)
-
-$(tools_OBJDIR)/%.o: %.cpp
+$(MERKLE_OBJ): $(tools_OBJDIR)/%.o: %.cpp $(cartesi_LIB)
 	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(TOOLS_INC) -MMD -MP -MF $(@:.o=.d) -c -o $@  $<
+	$(CXX) $(CXXFLAGS) $(CARTESI_INC) $(TOOLS_INC) -MT $@ -MMD -MP -MF $(@:.o=.d) -c -o $@  $<
 
-$(tools_OBJDIR)/%.o: %.c
-	mkdir -p $(@D)
-	$(CC) $(CFLAGS) $(TOOLS_INC) -MMD -MP -MF $(@:.o=.d) -c -o $@  $<
-
-tools_OBJDIR    := build/tools
+tools_OBJDIR    := build/$(ARCH)/tools
 tools_OBJ        := $(patsubst %.cpp,$(tools_OBJDIR)/%.o,$(tools_SRC))
 
 $(tools_OBJ): $(tools_OBJDIR)/%.o: %.cpp
@@ -208,12 +283,25 @@ SRC_INC = -Isrc
 
 ledger_OBJ       := $(patsubst %.cpp,$(libcma_OBJDIR)/%.o,$(ledger_SRC))
 
-$(ADREADER_OBJ): $(tools_OBJDIR)/%.o: tools/%.cpp
-	mkdir -p $(@D)
-	$(CXX) -std=c++23 $(INCLUDE_FLAGS) $(WARN_CXXFLAGS) $(OPT_CXXFLAGS) $(TOOLS_INC) $(SRC_INC) $(HARDEN_CXXFLAGS) $(LIBCMA_CFLAGS) $(DEFS) -MT $@ -MMD -MP -MF $(@:.o=.d) -c -o $@  $<
+# account-driver-reader is a host-side tool: it loads machine snapshots through libcartesi, which
+# is only published for amd64/arm64. The vendored headers come first in the include path so that a
+# system-wide (possibly stale) cartesi-machine installation can never be picked up instead.
+CARTESI_INC = -I$(cartesi_INC_DIR)
+# libcartesi.a is linked statically; slirp and OpenMP are its own undefined symbols. libslirp
+# usually ships without the .so development symlink, hence the -l:libslirp.so.0 form.
+CARTESI_LIBS = -L$(cartesi_LIB_DIR) -lcartesi -fopenmp -l:libslirp.so.0 -lm -lpthread
 
-account-driver-reader: $(ADREADER_OBJ) $(SHA3_OBJ) $(EMULATOR_OBJ) $(ledger_OBJ)
-	$(CXX) -o $(tools_OBJDIR)/$@ $^ -lcartesi
+$(ADREADER_OBJ): $(tools_OBJDIR)/%.o: tools/%.cpp $(cartesi_LIB)
+	mkdir -p $(@D)
+	$(CXX) -std=c++23 $(CARTESI_INC) $(INCLUDE_FLAGS) $(WARN_CXXFLAGS) $(OPT_CXXFLAGS) $(TOOLS_INC) $(SRC_INC) $(HARDEN_CXXFLAGS) $(LIBCMA_CFLAGS) $(DEFS) -MT $@ -MMD -MP -MF $(@:.o=.d) -c -o $@  $<
+
+ifeq ($(DEB_ARCH),)
+account-driver-reader:
+	@echo "account-driver-reader is a host-side tool: no libcartesi is published for $(ARCH)"; exit 1
+else
+account-driver-reader: $(ADREADER_OBJ) $(MERKLE_OBJ) $(ledger_OBJ)
+	$(CXX) -o $(tools_OBJDIR)/$@ $^ $(CARTESI_LIBS)
+endif
 
 
 #-------------------------------------------------------------------------------
@@ -268,7 +356,7 @@ deb: control install
 
 #-------------------------------------------------------------------------------
 
-test_OBJDIR := build/test
+test_OBJDIR := build/$(ARCH)/test
 unittests_BINS := \
 	$(test_OBJDIR)/ledger \
 	$(test_OBJDIR)/file-ledger \
@@ -280,9 +368,9 @@ $(test_OBJDIR)/%: tests/%.c $(libcma_LIB)
 	mkdir -p $(test_OBJDIR)
 	$(CC) $(CFLAGS) -o $@ $^ -lm -lstdc++
 
-$(test_OBJDIR)/parser: tests/parser.c $(libcma_LIB)
+$(test_OBJDIR)/parser: tests/parser.c $(libcma_LIB) $(libcmt_LIB)
 	mkdir -p $(test_OBJDIR)
-	$(CC) $(CFLAGS) -o $@ $^ -lcmt -lstdc++
+	$(CC) $(CFLAGS) -o $@ $^ $(libcmt_LDFLAGS) -lstdc++
 
 # Note: To compile and use shared libcma.so use:
 # $(CC) $(CFLAGS) -o $@ $^ -lstdc++ -L$(libcma_OBJDIR) -lcma
@@ -292,7 +380,7 @@ test: $(unittests_BINS)
 	@echo "Running all tests..."
 	for bin in $(unittests_BINS); do \
 		echo "Running $$bin..."; \
-		./$$bin; \
+		./$$bin || exit 1; \
 	done
 
 test-%: $(test_OBJDIR)/%
@@ -364,7 +452,13 @@ help:
 	@echo "Targets: (default: '*')"
 	@echo "* all          - Build libcma targets"
 	@echo "  libcma       - Build the library; to run on the cartesi-machine."
-	@echo "                 (requires the cartesi Linux headers to build)"
+	@echo "                 (requires GCC 14+/Clang 19+; all dependencies are vendored"
+	@echo "                  into third-party by 'make third-party')"
+	@echo "  libcmt       - Build libcmt from the vendored guest-tools sources"
+	@echo "                 (mock io backend off riscv64, so the host can run the tests)."
+	@echo "  account-driver-reader"
+	@echo "               - Build the host-side drive inspection tool (amd64/arm64 only;"
+	@echo "                 links the vendored static libcartesi, needs libslirp)."
 	@echo "  test         - Build and run tests on top of the target library on the riscv system."
 	@echo "  install      - Install the library and C headers; on the host system."
 	@echo "                 Use DESTDIR and PREFIX to customize the installation."
@@ -383,7 +477,8 @@ distclean: clean
 
 OBJ := $(libcma_OBJ)
 
-.PHONY: all clean libcma third-party install \
+.PHONY: all clean libcma libcmt third-party third-party-cartesi-machine third_party_DIR \
+	account-driver-reader install \
 	install-run install-dev tar-files control deb \
 	docker docker-image docker-shell \
 	test test-% control sample \

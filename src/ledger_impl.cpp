@@ -1613,11 +1613,11 @@ size_t cma_ledger_single::estimate_required_size(size_t n_accounts) {
     constexpr size_t per_account = sizeof(cma_ledger_single_balance_t) + // withdrawable drive record (static prefix)
         (sizeof(cma_ledger_account_id_t) + sizeof(cma_single_account_t)) +              // id_to_account
         (sizeof(single_account_key_bytes_t) + sizeof(cma_ledger_account_id_t)) +        // account_to_id
-        sizeof(uint64_t) +                                                              // virtual_balances
+        sizeof(cma_amount_t) +                                                          // virtual_balances
         2 * sizeof(cma_ledger_account_id_t);                                            // two id lists
     constexpr size_t base_bytes = sizeof(interprocess::void_allocator) + sizeof(id_to_account_t) +
         sizeof(account_to_id_t) + sizeof(virtual_balance_list_t) + 2 * sizeof(id_list_t) +
-        sizeof(cma_ledger_account_id_t) + sizeof(uint64_t) + sizeof(cma_ledger_asset_type_t) +
+        sizeof(cma_ledger_account_id_t) + sizeof(cma_amount_t) + sizeof(cma_ledger_asset_type_t) +
         sizeof(cma_token_address_t) + sizeof(bool);
 
     size_t total = base_bytes;
@@ -1681,7 +1681,7 @@ cma_ledger_single::cma_ledger_single(const char *memory_file_name, size_t offset
     last_virtual_balances{
         *m_memory.find_or_construct<id_list_t>("last_virtual_balances")(0, m_memory.get_segment_manager())},
     next_account_id{*m_memory.find_or_construct<cma_ledger_account_id_t>("next_account_id")(0)},
-    total_supply{*m_memory.find_or_construct<uint64_t>("total_supply")(0)},
+    total_supply{*m_memory.find_or_construct<cma_amount_t>("total_supply")()},
     stored_asset_type{*m_memory.find_or_construct<cma_ledger_asset_type_t>("asset_type")(CMA_LEDGER_ASSET_TYPE_BASE)},
     stored_token_address{*m_memory.find_or_construct<cma_token_address_t>("token_address")()},
     asset_defined{*m_memory.find_or_construct<bool>("asset_defined")(false)} {
@@ -1714,7 +1714,7 @@ cma_ledger_single::cma_ledger_single(void *mem_ptr, size_t mem_length, size_t n_
     last_virtual_balances{
         *m_memory.find_or_construct<id_list_t>("last_virtual_balances")(0, m_memory.get_segment_manager())},
     next_account_id{*m_memory.find_or_construct<cma_ledger_account_id_t>("next_account_id")(0)},
-    total_supply{*m_memory.find_or_construct<uint64_t>("total_supply")(0)},
+    total_supply{*m_memory.find_or_construct<cma_amount_t>("total_supply")()},
     stored_asset_type{*m_memory.find_or_construct<cma_ledger_asset_type_t>("asset_type")(CMA_LEDGER_ASSET_TYPE_BASE)},
     stored_token_address{*m_memory.find_or_construct<cma_token_address_t>("token_address")()},
     asset_defined{*m_memory.find_or_construct<bool>("asset_defined")(false)} {
@@ -1742,7 +1742,7 @@ void cma_ledger_single::clear() {
     account_to_id.clear();
     id_to_account.clear();
     next_account_id = 0;
-    total_supply = 0;
+    total_supply = cma_amount_t{};
     // The asset descriptor is immutable and intentionally preserved across clear().
     flush();
 }
@@ -1764,7 +1764,7 @@ auto cma_ledger_single::find_asset(cma_ledger_asset_id_t asset_id, cma_ledger_as
             std::copy_n(std::begin(stored_token_address.data), CMA_ABI_ADDRESS_LENGTH, std::begin(token_address->data));
     }
     if (supply != nullptr) {
-        u64_to_amount(total_supply, *supply);
+        *supply = total_supply;
     }
     return true;
 }
@@ -1965,11 +1965,7 @@ void cma_ledger_single::set_asset_supply(cma_ledger_asset_id_t asset_id, cma_amo
     if (asset_id != 0 || !asset_defined) {
         throw CmaException("Asset by id not found", CMA_LEDGER_ERROR_ASSET_NOT_FOUND);
     }
-    uint64_t value = 0;
-    if (!amount_to_u64(supply, value)) {
-        throw CmaException("Asset supply overflow (exceeds 64 bits)", CMA_LEDGER_ERROR_SUPPLY_OVERFLOW);
-    }
-    total_supply = value;
+    total_supply = supply;
 }
 
 void cma_ledger_single::get_account_asset_balance(cma_ledger_asset_id_t /*asset_id*/,
@@ -1978,20 +1974,20 @@ void cma_ledger_single::get_account_asset_balance(cma_ledger_asset_id_t /*asset_
     auto find_result = id_to_account.find(account_id);
 
     if (balance != nullptr) {
-        uint64_t value = 0;
+        u96_to_amount(0, 0, *balance);
         if (find_result != id_to_account.end()) {
             switch (find_result->second.kind) {
                 case balance_kind::WITHDRAWABLE:
-                    value = records[find_result->second.index].balance;
+                    u96_to_amount(records[find_result->second.index].balance_lo,
+                        records[find_result->second.index].balance_hi, *balance);
                     break;
                 case balance_kind::VIRTUAL:
-                    value = virtual_balances[find_result->second.index];
+                    *balance = virtual_balances[find_result->second.index];
                     break;
                 case balance_kind::NONE:
                     break;
             }
         }
-        u64_to_amount(value, *balance);
     }
 
     if (account_balance_info != nullptr) {
@@ -2009,36 +2005,41 @@ void cma_ledger_single::get_account_asset_balance(cma_ledger_asset_id_t /*asset_
 
 void cma_ledger_single::set_account_asset_balance(cma_ledger_asset_id_t /*asset_id*/,
     cma_ledger_account_id_t account_id, const cma_amount_t &balance) {
-    uint64_t new_balance = 0;
-    if (!amount_to_u64(balance, new_balance)) {
-        throw CmaException("Asset balance overflow (exceeds 64 bits)", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
-    }
     auto find_result = id_to_account.find(account_id);
     if (find_result == id_to_account.end()) {
         throw CmaException("Account by id not found", CMA_LEDGER_ERROR_ACCOUNT_NOT_FOUND);
     }
     auto &acc = find_result->second;
-    const bool zero = (new_balance == 0);
+    // Only withdrawable (wallet-address) balances live in the 96-bit drive records; virtual
+    // balances hold the full 256-bit amount.
+    const bool withdrawable = (acc.account.type == CMA_LEDGER_ACCOUNT_TYPE_WALLET_ADDRESS);
+    uint64_t new_lo = 0;
+    uint32_t new_hi = 0;
+    if (withdrawable && !amount_to_u96(balance, new_lo, new_hi)) {
+        throw CmaException("Asset balance overflow (exceeds 96 bits)", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
+    }
+    const bool zero = is_zero(balance);
 
     if (acc.kind == balance_kind::NONE) {
         if (zero) {
             return; // no slot needed for a zero balance
         }
         // Allocate a slot: withdrawable accounts go to the drive, others to the heap virtual list.
-        if (acc.account.type == CMA_LEDGER_ACCOUNT_TYPE_WALLET_ADDRESS) {
+        if (withdrawable) {
             if (last_balances.size() >= max_accounts) {
                 throw CmaException("Max balances reached", CMA_LEDGER_ERROR_MAX_BALANCES_REACHED);
             }
             const size_t index = last_balances.size();
             records[index] = cma_ledger_single_balance_t{};
-            records[index].balance = new_balance;
+            records[index].balance_lo = new_lo;
+            records[index].balance_hi = new_hi;
             std::ignore = std::copy_n(std::begin(acc.account.address.data), CMA_ABI_ADDRESS_LENGTH,
                 std::begin(records[index].address.data));
             last_balances.push_back(account_id);
             acc.kind = balance_kind::WITHDRAWABLE;
             acc.index = index;
         } else {
-            virtual_balances.push_back(new_balance);
+            virtual_balances.push_back(balance);
             last_virtual_balances.push_back(account_id);
             acc.kind = balance_kind::VIRTUAL;
             acc.index = virtual_balances.size() - 1;
@@ -2049,9 +2050,10 @@ void cma_ledger_single::set_account_asset_balance(cma_ledger_asset_id_t /*asset_
     if (!zero) {
         // Update an existing slot in place.
         if (acc.kind == balance_kind::WITHDRAWABLE) {
-            records[acc.index].balance = new_balance;
+            records[acc.index].balance_lo = new_lo;
+            records[acc.index].balance_hi = new_hi;
         } else {
-            virtual_balances[acc.index] = new_balance;
+            virtual_balances[acc.index] = balance;
         }
         return;
     }
@@ -2113,14 +2115,8 @@ void cma_ledger_single::deposit(cma_ledger_asset_id_t asset_id, cma_ledger_accou
     if (!amount_checked_add(new_balance, curr_balance, deposit)) {
         throw CmaException("Asset balance overflow", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
     }
-    // Ensure both new values fit in 64 bits before mutating any state (atomic update).
-    uint64_t tmp = 0;
-    if (!amount_to_u64(new_supply, tmp)) {
-        throw CmaException("Asset supply overflow (exceeds 64 bits)", CMA_LEDGER_ERROR_SUPPLY_OVERFLOW);
-    }
-    if (!amount_to_u64(new_balance, tmp)) {
-        throw CmaException("Asset balance overflow (exceeds 64 bits)", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
-    }
+    // Atomic update: set_account_asset_balance width-checks a withdrawable (96-bit drive record)
+    // balance before mutating anything, and the supply set afterwards cannot fail.
     set_account_asset_balance(0, to_account_id, new_balance);
     set_asset_supply(0, new_supply);
     flush();
@@ -2174,7 +2170,8 @@ void cma_ledger_single::transfer(cma_ledger_asset_id_t asset_id, cma_ledger_acco
     if (!amount_checked_sub(new_balance_from, curr_balance_from, amount)) {
         throw CmaException("Insufficient funds", CMA_LEDGER_ERROR_INSUFFICIENT_FUNDS);
     }
-    if (!find_account(to_account_id, nullptr, nullptr)) {
+    cma_ledger_account_t to_account = {};
+    if (!find_account(to_account_id, &to_account, nullptr)) {
         throw CmaException("Account to not found", CMA_LEDGER_ERROR_ACCOUNT_NOT_FOUND);
     }
     cma_amount_t curr_balance_to = {};
@@ -2183,9 +2180,13 @@ void cma_ledger_single::transfer(cma_ledger_asset_id_t asset_id, cma_ledger_acco
     if (!amount_checked_add(new_balance_to, curr_balance_to, amount)) {
         throw CmaException("Balance overflow", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
     }
-    uint64_t tmp = 0;
-    if (!amount_to_u64(new_balance_to, tmp)) {
-        throw CmaException("Asset balance overflow (exceeds 64 bits)", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
+    // Atomic update: the from-balance is mutated first, so a withdrawable (96-bit drive record)
+    // to-balance must be width-checked before touching any state. The from-balance only shrinks
+    // and always fits its slot.
+    uint64_t to_lo = 0;
+    uint32_t to_hi = 0;
+    if (to_account.type == CMA_LEDGER_ACCOUNT_TYPE_WALLET_ADDRESS && !amount_to_u96(new_balance_to, to_lo, to_hi)) {
+        throw CmaException("Asset balance overflow (exceeds 96 bits)", CMA_LEDGER_ERROR_BALANCE_OVERFLOW);
     }
     set_account_asset_balance(0, from_account_id, new_balance_from);
     set_account_asset_balance(0, to_account_id, new_balance_to);

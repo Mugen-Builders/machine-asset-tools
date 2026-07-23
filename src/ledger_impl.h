@@ -58,12 +58,13 @@ using cma_ledger_asset_key_bytes_t = std::array<uint8_t, CMA_LEDGER_ASSET_MAP_KE
 using cma_map_key_t = std::pair<cma_ledger_account_id_t, cma_ledger_asset_id_t>;
 
 using cma_ledger_single_balance_t = struct alignas(32) cma_ledger_single_balance {
-    uint64_t balance;          // account balance in the single asset
+    uint64_t balance_lo;       // account balance in the single asset, low 64 bits (little-endian in the drive)
+    uint32_t balance_hi;       // account balance high 32 bits (uint96 total: hi * 2^64 + lo)
     cma_abi_address_t address; // owner wallet address (20 bytes)
-    uint8_t padding[4];        // pad to a 32-byte power-of-two record
 };
 static_assert(sizeof(cma_ledger_single_balance_t) == 32);
 static_assert(alignof(cma_ledger_single_balance_t) == 32);
+static_assert(offsetof(cma_ledger_single_balance_t, address) == 12);
 
 class cma_ledger_base {
 private:
@@ -109,7 +110,7 @@ public:
         const cma_amount_t &balance) = 0;
 
     // Concrete shared op logic (uses the virtual asset/account/balance primitives + flush()).
-    // The single-asset backend overrides these for its 64-bit semantics.
+    // The single-asset backend overrides these for its width-checked semantics.
     virtual void deposit(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t to_account_id,
         const cma_amount_t &deposit);
     virtual void withdraw(cma_ledger_asset_id_t asset_id, cma_ledger_account_id_t from_account_id,
@@ -276,9 +277,10 @@ public:
     auto get_mem_offset() -> size_t;
 };
 
-// Single-asset ledger backend: one immutable asset (Ether or one ERC20), 64-bit balances.
-// Withdrawable balances (wallet-address accounts) live as 32-byte records in the drive static
-// prefix; virtual balances (internal/account-id accounts) live in a heap vector — the same
+// Single-asset ledger backend: one immutable asset (Ether or one ERC20). Withdrawable balances
+// (wallet-address accounts) live as 32-byte drive records capped at 96 bits; virtual balances
+// (internal/account-id accounts) and the total supply are full 256-bit amounts. Withdrawable
+// records sit in the drive static prefix; virtual balances live in a heap vector — the same
 // two-tier scheme as cma_ledger_memory, but specialized to a single asset (no asset maps, and the
 // per-account balance location is folded into the account record).
 class cma_ledger_single : public cma_ledger_base {
@@ -299,7 +301,7 @@ private:
 
     using id_to_account_t = interprocess::unordered_node_map<cma_ledger_account_id_t, cma_single_account_t>;
     using account_to_id_t = interprocess::unordered_node_map<single_account_key_bytes_t, cma_ledger_account_id_t>;
-    using virtual_balance_list_t = interprocess::vector<uint64_t>;
+    using virtual_balance_list_t = interprocess::vector<cma_amount_t>;
     using id_list_t = interprocess::vector<cma_ledger_account_id_t>;
 
     size_t max_accounts; ///< Capacity of the withdrawable drive records array.
@@ -316,7 +318,7 @@ private:
     id_list_t &last_balances;                   ///< Drive index -> owning account_id (for swap-compaction).
     id_list_t &last_virtual_balances;           ///< Virtual index -> owning account_id (for swap-compaction).
     cma_ledger_account_id_t &next_account_id;   ///< Next sequential account id.
-    uint64_t &total_supply;                     ///< Total supply of the single asset (64-bit).
+    cma_amount_t &total_supply;                 ///< Total supply of the single asset (full 256-bit).
     cma_ledger_asset_type_t &stored_asset_type; ///< Immutable asset type (BASE or TOKEN_ADDRESS).
     cma_token_address_t &stored_token_address;  ///< Immutable token address (for ERC20).
     bool &asset_defined;                        ///< Whether the asset descriptor has been initialized.
