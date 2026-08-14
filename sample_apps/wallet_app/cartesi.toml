@@ -1,6 +1,6 @@
 [machine]
 ram_length = "64Mi"
-entrypoint = "/mnt/app/app /dev/pmem2"
+entrypoint = "/mnt/app/app /dev/uio0"
 use_docker_env = false # cartesi cli option to avoid using docker rootfs envs
 
 [drives.root]
@@ -19,10 +19,7 @@ target = "app"
 format = "sqfs"
 buildx = true
 
-[drives.state]
-builder = "empty"
-size = "64Mb"
-mke2fs = "false"
-mount = "false"
-format = "raw"
+[nvrams.state]
+builder = "raw"
+length = "64Mb"
 user = "dapp"

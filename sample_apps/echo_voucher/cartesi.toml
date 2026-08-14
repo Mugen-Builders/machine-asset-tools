@@ -2,7 +2,6 @@
 ram_length = "32Mi"
 entrypoint = "/mnt/app/app"
 use_docker_env = false # cartesi cli option to avoid using docker rootfs envs
-workdir = "/"
 
 [drives.root]
 builder = "docker"

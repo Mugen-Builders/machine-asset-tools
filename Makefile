@@ -9,7 +9,7 @@ TOOLS_TAR_NAME ?= build/_tar/machine-asset-tools
 BOOST_VERSION ?= 1.90.0
 BOOST_VERSION_U := $(subst .,_,$(BOOST_VERSION))
 MACHINE_EMULATOR_VERSION ?= 0.20.0
-MACHINE_GUEST_TOOLS_VERSION ?= 0.17.2
+MACHINE_GUEST_TOOLS_VERSION ?= 0.18.0
 NLOHMANN_JSON_VERSION ?= 3.12.0
 NLOHMANN_JSON_SHA ?= aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63
 
@@ -90,10 +90,21 @@ DOCKERFILE ?= ubuntu.dockerfile
 BUILDER_IMAGE ?= libcma-builder
 SH ?= 'bash'
 
+# The riscv64 image supplies the libcmt that the library links against, while its headers come from
+# third-party/libcmt (via -Ithird-party). Both must be the same guest-tools release, so the image is
+# built with the pin above rather than the dockerfile's own default. Alpine installs from the apk
+# repository, which spells the version with an apk revision suffix.
+# (kept on one line: a line continuation inside $(if ...) would inject a space into the value)
+MACHINE_GUEST_TOOLS_APK_REVISION ?= r1
+guesttools_APK_VERSION := $(MACHINE_GUEST_TOOLS_VERSION)-$(MACHINE_GUEST_TOOLS_APK_REVISION)
+guesttools_IMAGE_VERSION := $(if $(filter alpine.dockerfile,$(DOCKERFILE)),$(guesttools_APK_VERSION),$(MACHINE_GUEST_TOOLS_VERSION))
+
 ifneq ($(ARCH),riscv64)
 all: docker
 docker-image:
-	docker build --platform linux/riscv64 -f $(DOCKERFILE) -t $(BUILDER_IMAGE) --target builder .
+	docker build --platform linux/riscv64 \
+		--build-arg MACHINE_GUEST_TOOLS_VERSION=$(guesttools_IMAGE_VERSION) \
+		-f $(DOCKERFILE) -t $(BUILDER_IMAGE) --target builder .
 docker: docker-image
 	docker run --platform linux/riscv64 --rm -v $(PWD):/mnt/app -w /mnt/app -u $(shell id -u):$(shell id -g) $(BUILDER_IMAGE) make $(ARGS)
 docker-shell: docker-image
@@ -206,7 +217,7 @@ $(third_party_download_DIR)/boost_$(BOOST_VERSION_U).tar.gz: | $(third_party_dow
 
 # Headers land flat in $(guesttools_LIB) (so that -I$(third_party_DIR) resolves <libcmt/abi.h>),
 # the sources under $(guesttools_LIB)/src — hence the two extractions with different strip depths.
-guesttools_tar_HEADERS := abi.h buf.h rollup.h io.h merkle.h keccak.h util.h
+guesttools_tar_HEADERS := abi.h buf.h rollup.h io.h ioctl.h merkle.h keccak.h util.h
 guesttools_tar_SRC  := abi.c buf.c rollup.c io.c io-mock.c merkle.c keccak.c util.c
 guesttools_SRCPATH 	:= machine-guest-tools-$(MACHINE_GUEST_TOOLS_VERSION)/sys-utils/libcmt
 guesttools_HEADER_FILES := $(patsubst %,$(guesttools_SRCPATH)/include/libcmt/%,$(guesttools_tar_HEADERS))
