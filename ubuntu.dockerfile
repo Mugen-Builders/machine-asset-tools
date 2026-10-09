@@ -27,7 +27,8 @@ ADD https://github.com/cartesi/machine-guest-tools/releases/download/v${MACHINE_
 RUN apt-get install -y --no-install-recommends /tmp/machine-guest-tools_riscv64.deb
 RUN rm /tmp/machine-guest-tools_riscv64.deb
 
-# # Install guest toolsRUN apt-get update && apt-get install -y ca-certificates
+# Install guest tools
+# RUN apt-get update && apt-get install -y ca-certificates
 # ADD --chmod=644 https://cartesi.github.io/linux-packages/apt/keys/cartesi-deb-key.gpg.bin /etc/apt/trusted.gpg.d/cartesi-deb-key.gpg
 # ADD --chmod=644 https://cartesi.github.io/linux-packages/apt/stable/sources.list /etc/apt/sources.list.d/cartesi-deb-apt.list
 # RUN apt-get update && apt-get install -y cartesi-machine-guest-tools=${MACHINE_GUEST_TOOLS_VERSION}

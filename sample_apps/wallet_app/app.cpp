@@ -9,7 +9,6 @@
 
 extern "C" {
 #include <sys/stat.h> // stat
-#include <unistd.h>   // sync
 
 #include <libcmt/abi.h>
 #include <libcmt/io.h>
@@ -1299,7 +1298,6 @@ auto main(int argc, char *argv[]) -> int {
                 return -1;
             }
             umask(original_umask);
-            sync();
         }
         // Always continue, despite request failing or not.
         accept_previous_request =

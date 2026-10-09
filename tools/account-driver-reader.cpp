@@ -7,7 +7,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iomanip>
 #include <iostream>
 #include <memory>
 // #include <ranges>
@@ -92,10 +91,9 @@ std::string u96_to_string(uint64_t lo, uint32_t hi) {
     return std::format("0x{:08x}{:016x}", hi, lo);
 }
 
-std::string int_to_hex(int value) {
-    std::stringstream ss;
-    ss << "0x" << std::hex << std::setw(8) << std::setfill('0') << value;
-    return ss.str();
+// Format a drive offset as a 0x-hex string (emitted as a JSON string, like the other hex values).
+std::string int_to_hex(uint64_t value) {
+    return std::format("0x{:08x}", value);
 }
 
 auto address_from_string(std::string_view str, cma_abi_address_t &addr) -> void {
@@ -128,7 +126,7 @@ auto address_from_string(std::string_view str, cma_abi_address_t &addr) -> void 
     }
 }
 
-auto b32_from_string(std::string_view str, cma_token_id_t token_id) -> void {
+auto b32_from_string(std::string_view str, cma_token_id_t &token_id) -> void {
     if (!str.starts_with("0x") && !str.starts_with("0X")) {
         throw std::invalid_argument{std::format("missing 0x prefix in value '{}'", str)};
     }
@@ -201,19 +199,19 @@ void dump(cma_ledger_memory &ledger) {
         }
         std::cout << "\n  {\n";
         std::cout << "    \"type\": " << balance.type << ",\n";
-        std::cout << R"(    "owner": )" << address_to_string(balance.owner) << '"' << ",\n";
+        std::cout << R"(    "owner": ")" << address_to_string(balance.owner) << '"' << ",\n";
         if (balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS ||
             balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
             balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-            std::cout << R"(    "token_address": )" << address_to_string(balance.token_address) << '"' << ",\n";
+            std::cout << R"(    "token_address": ")" << address_to_string(balance.token_address) << '"' << ",\n";
         }
         if (balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
             balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-            std::cout << R"(    "token_id": )" << b32_to_string(balance.token_id) << '"' << ",\n";
+            std::cout << R"(    "token_id": ")" << b32_to_string(balance.token_id) << '"' << ",\n";
         }
-        std::cout << R"(    "amount": )" << b32_to_string(balance.amount) << '"' << ",\n";
+        std::cout << R"(    "amount": ")" << b32_to_string(balance.amount) << '"' << ",\n";
         std::cout << "    \"index\": " << i << ",\n";
-        std::cout << "    \"drive_offset\": " << int_to_hex(mem_offset + offset) << "\n";
+        std::cout << "    \"drive_offset\": \"" << int_to_hex(mem_offset + offset) << "\"\n";
         std::cout << "  }";
         offset += ACCOUNT_SIZE;
     }
@@ -223,38 +221,38 @@ void dump(cma_ledger_memory &ledger) {
 void dump(const cma_ledger_account_balance_info_t &account_balance_info) {
     std::cout << "{\n";
     std::cout << "  \"type\": " << account_balance_info.balance->type << ",\n";
-    std::cout << R"(  "owner": )" << address_to_string(account_balance_info.balance->owner) << '"' << ",\n";
+    std::cout << R"(  "owner": ")" << address_to_string(account_balance_info.balance->owner) << '"' << ",\n";
     if (account_balance_info.balance->type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS ||
         account_balance_info.balance->type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
         account_balance_info.balance->type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-        std::cout << R"(  "token_address": )" << address_to_string(account_balance_info.balance->token_address) << '"'
+        std::cout << R"(  "token_address": ")" << address_to_string(account_balance_info.balance->token_address) << '"'
                   << ",\n";
     }
     if (account_balance_info.balance->type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
         account_balance_info.balance->type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-        std::cout << R"(  "token_id": )" << b32_to_string(account_balance_info.balance->token_id) << '"' << ",\n";
+        std::cout << R"(  "token_id": ")" << b32_to_string(account_balance_info.balance->token_id) << '"' << ",\n";
     }
-    std::cout << R"(  "amount": )" << b32_to_string(account_balance_info.balance->amount) << '"' << ",\n";
+    std::cout << R"(  "amount": ")" << b32_to_string(account_balance_info.balance->amount) << '"' << ",\n";
     std::cout << "  \"index\": " << account_balance_info.index << ",\n";
-    std::cout << "  \"drive_offset\": " << int_to_hex(account_balance_info.offset) << "\n";
+    std::cout << "  \"drive_offset\": \"" << int_to_hex(account_balance_info.offset) << "\"\n";
     std::cout << "}\n";
 }
 
 void dump(const cma_ledger_account_balance_t &balance, size_t index, size_t drive_offset) {
     std::cout << "{\n";
     std::cout << "  \"type\": " << balance.type << ",\n";
-    std::cout << R"(  "owner": )" << address_to_string(balance.owner) << '"' << ",\n";
+    std::cout << R"(  "owner": ")" << address_to_string(balance.owner) << '"' << ",\n";
     if (balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS || balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
         balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-        std::cout << R"(  "token_address": )" << address_to_string(balance.token_address) << '"' << ",\n";
+        std::cout << R"(  "token_address": ")" << address_to_string(balance.token_address) << '"' << ",\n";
     }
     if (balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID ||
         balance.type == CMA_LEDGER_ASSET_TYPE_TOKEN_ADDRESS_ID_AMOUNT) {
-        std::cout << R"(  "token_id": )" << b32_to_string(balance.token_id) << '"' << ",\n";
+        std::cout << R"(  "token_id": ")" << b32_to_string(balance.token_id) << '"' << ",\n";
     }
-    std::cout << R"(  "amount": )" << b32_to_string(balance.amount) << '"' << ",\n";
+    std::cout << R"(  "amount": ")" << b32_to_string(balance.amount) << '"' << ",\n";
     std::cout << "  \"index\": " << index << ",\n";
-    std::cout << "  \"drive_offset\": " << int_to_hex(drive_offset) << "\n";
+    std::cout << "  \"drive_offset\": \"" << int_to_hex(drive_offset) << "\"\n";
     std::cout << "}\n";
 }
 
@@ -279,7 +277,7 @@ void dump_single(cma_ledger_single &ledger) {
         std::cout << R"(    "balance": ")" << u96_to_string(record.balance_lo, record.balance_hi) << '"' << ",\n";
         std::cout << R"(    "owner": ")" << address_to_string(record.address) << '"' << ",\n";
         std::cout << "    \"index\": " << i << ",\n";
-        std::cout << "    \"drive_offset\": " << int_to_hex(mem_offset + i * SINGLE_RECORD_SIZE) << "\n";
+        std::cout << "    \"drive_offset\": \"" << int_to_hex(mem_offset + i * SINGLE_RECORD_SIZE) << "\"\n";
         std::cout << "  }";
     }
     std::cout << "\n]\n";
@@ -291,7 +289,7 @@ void dump_single(const cma_ledger_single_balance_t &record, size_t index, size_t
     std::cout << R"(  "balance": ")" << u96_to_string(record.balance_lo, record.balance_hi) << '"' << ",\n";
     std::cout << R"(  "owner": ")" << address_to_string(record.address) << '"' << ",\n";
     std::cout << "  \"index\": " << index << ",\n";
-    std::cout << "  \"drive_offset\": " << int_to_hex(drive_offset) << "\n";
+    std::cout << "  \"drive_offset\": \"" << int_to_hex(drive_offset) << "\"\n";
     std::cout << "}\n";
 }
 
@@ -315,7 +313,7 @@ requires std::same_as<std::ranges::range_value_t<D>, partial_ledger_account_bala
 void dump(const hash_tree_proof &proof, const cma_ledger_account_balance_t &balance, size_t drive_offset) {
     std::cout << "{\n";
     std::cout << "  \"log2_root_size\": " << proof.get_log2_root_size() << ",\n";
-    std::cout << R"(  "root_hash: ")" << to_hex(proof.get_root_hash()) << '"' << ",\n";
+    std::cout << R"(  "root_hash": ")" << to_hex(proof.get_root_hash()) << '"' << ",\n";
     std::cout << R"(  "target_address": )" << proof.get_target_address() << ",\n";
     std::cout << R"(  "log2_target_size": )" << proof.get_log2_target_size() << ",\n";
     std::cout << R"(  "target_hash": ")" << to_hex(proof.get_target_hash()) << '"' << ",\n";
@@ -329,7 +327,7 @@ void dump(const hash_tree_proof &proof, const cma_ledger_account_balance_t &bala
         std::cout << '\n';
     }
     std::cout << "  ],\n";
-    std::cout << "  \"drive_offset\": " << int_to_hex(drive_offset) << "\n";
+    std::cout << "  \"drive_offset\": \"" << int_to_hex(drive_offset) << "\"\n";
     std::cout << "}\n";
 }
 
@@ -343,7 +341,7 @@ auto single_record_bytes(const cma_ledger_single_balance_t &record) {
 void dump_single(const hash_tree_proof &proof, const cma_ledger_single_balance_t &record, size_t drive_offset) {
     std::cout << "{\n";
     std::cout << "  \"log2_root_size\": " << proof.get_log2_root_size() << ",\n";
-    std::cout << R"(  "root_hash: ")" << to_hex(proof.get_root_hash()) << '"' << ",\n";
+    std::cout << R"(  "root_hash": ")" << to_hex(proof.get_root_hash()) << '"' << ",\n";
     std::cout << R"(  "target_address": )" << proof.get_target_address() << ",\n";
     std::cout << R"(  "log2_target_size": )" << proof.get_log2_target_size() << ",\n";
     std::cout << R"(  "target_hash": ")" << to_hex(proof.get_target_hash()) << '"' << ",\n";
@@ -357,7 +355,7 @@ void dump_single(const hash_tree_proof &proof, const cma_ledger_single_balance_t
         std::cout << '\n';
     }
     std::cout << "  ],\n";
-    std::cout << "  \"drive_offset\": " << int_to_hex(drive_offset) << "\n";
+    std::cout << "  \"drive_offset\": \"" << int_to_hex(drive_offset) << "\"\n";
     std::cout << "}\n";
 }
 
